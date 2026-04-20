@@ -140,10 +140,20 @@ Exit codes: `0` success, `2` precondition failed (no content-length, no helpers,
 ## Benchmarking
 
 ```bash
+# One-liner
 bench/bench.sh https://your-test-url
+
+# Full control: multiple URLs, methods, trials, named output
+python bench/benchmark.py \
+    https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz \
+    --methods curl,aria2c,slipstream --trials 5 --out bench/out/run1
 ```
 
-Compares `curl` (single connection), `aria2c` (16 parallel from your IP), and `slipstream` (one stream per helper). The most honest test uses a source with no CDN edge near you — CDN-fronted URLs mute the gap.
+Emits a markdown report (`bench/out/run1.md`) with median throughput, speedup vs curl, and integrity check, plus a JSON sidecar with the raw trials.
+
+The most honest test uses a source with no CDN edge near you — CDN-fronted URLs mute the gap.
+
+**See [docs/benchmark-playbook.md](docs/benchmark-playbook.md) for a full $0 playbook** covering Oracle Cloud signup, VM launch, firewall config, helper install, and report publication.
 
 ## Limitations (v1)
 

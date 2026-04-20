@@ -1,39 +1,24 @@
 #!/usr/bin/env bash
-# Benchmark slipstream against curl (single connection) and aria2c (parallel from user IP).
-# Usage: bench/bench.sh [URL]
+# Thin wrapper around bench/benchmark.py for one-line runs.
+# For multi-URL sweeps and full options, invoke benchmark.py directly.
 #
-# Pick a URL from a server with no CDN edge near you for the most honest test.
-# The Ubuntu mirror in this default is CDN-fronted, so the delta may be muted.
+# Usage: bench/bench.sh [URL]
 
 set -euo pipefail
 
-URL="${1:-https://releases.ubuntu.com/24.04/ubuntu-24.04.1-live-server-amd64.iso}"
-OUT="${OUT:-bench/out}"
-mkdir -p "$OUT"
+URL="${1:-https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz}"
+OUT="${OUT:-bench/out/$(date -u +%Y%m%d-%H%M%S)}"
 
-run() {
-    local label="$1"
-    shift
-    echo
-    echo "=== $label ==="
-    # /usr/bin/time gives real/user/sys; on macOS, install gnu-time via brew or drop the -v.
-    if command -v gtime &>/dev/null; then
-        gtime -f "elapsed=%es rss=%MKB" "$@"
-    else
-        time "$@"
-    fi
-}
-
-run "curl (single connection)" curl -sLo "$OUT/curl.bin" "$URL"
-
+methods="curl,slipstream"
 if command -v aria2c &>/dev/null; then
-    rm -f "$OUT/aria.bin"
-    run "aria2c (16 parallel, user IP)" aria2c -x 16 -s 16 --console-log-level=warn \
-        -d "$OUT" -o "aria.bin" "$URL"
+    methods="curl,aria2c,slipstream"
 fi
 
-run "slipstream" slipstream "$URL" -o "$OUT/slipstream.bin"
+python "$(dirname "$0")/benchmark.py" \
+    "$URL" \
+    --methods "$methods" \
+    --trials "${TRIALS:-3}" \
+    --out "$OUT"
 
 echo
-echo "output sizes:"
-ls -la "$OUT"
+echo "report: $OUT.md"
