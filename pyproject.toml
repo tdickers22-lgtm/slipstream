@@ -1,0 +1,27 @@
+[project]
+name = "slipstream"
+version = "0.1.0"
+description = "A download accelerator for the long internet"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Tobias Lafleur" }]
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27",
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "tqdm>=4.66",
+]
+
+[project.scripts]
+slipstream = "slipstream.client:main"
+slipstream-helper = "slipstream.helper:run"
+slipstream-coordinator = "slipstream.coordinator:run"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["slipstream*"]

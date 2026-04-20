@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.env
+.DS_Store
+
+# local config
+helpers.json
+*.secret
+
+# benchmark artifacts
+bench/out/
+*.iso
+*.tar.gz
+*.tar.xz
