@@ -95,7 +95,7 @@ sudo apt-get update
 sudo apt-get install -y python3-venv git
 
 # Clone and install (replace with your fork/path)
-git clone https://github.com/YOURNAME/slipstream /opt/slipstream
+git clone https://github.com/tdickers22-lgtm/slipstream /opt/slipstream
 cd /opt/slipstream
 
 # Generate a shared secret

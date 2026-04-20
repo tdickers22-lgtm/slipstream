@@ -38,7 +38,7 @@ TLS terminates at the source server, so helpers only see ciphertext.
 ## Quickstart (local dry-run)
 
 ```bash
-git clone https://github.com/YOURNAME/slipstream
+git clone https://github.com/tdickers22-lgtm/slipstream
 cd slipstream
 python3 -m venv venv && . venv/bin/activate
 pip install -e .

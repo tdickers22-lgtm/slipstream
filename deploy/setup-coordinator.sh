@@ -13,7 +13,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 PORT="${PORT:-8000}"
-REPO="${SLIPSTREAM_REPO:-https://github.com/YOURNAME/slipstream}"
+REPO="${SLIPSTREAM_REPO:-https://github.com/tdickers22-lgtm/slipstream}"
 
 apt-get update
 apt-get install -y python3 python3-venv python3-pip git

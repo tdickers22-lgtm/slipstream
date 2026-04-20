@@ -2,7 +2,7 @@
 # Install Slipstream helper on a fresh Ubuntu/Debian VPS.
 # Usage (on the VPS):
 #   export SLIPSTREAM_SECRET="your-shared-secret"
-#   curl -sL https://raw.githubusercontent.com/YOURNAME/slipstream/main/deploy/setup-helper.sh | bash
+#   curl -sL https://raw.githubusercontent.com/tdickers22-lgtm/slipstream/main/deploy/setup-helper.sh | bash
 #
 # Or: clone the repo and run `sudo -E bash deploy/setup-helper.sh`.
 
@@ -15,7 +15,7 @@ fi
 
 SECRET="${SLIPSTREAM_SECRET:-}"
 PORT="${PORT:-8001}"
-REPO="${SLIPSTREAM_REPO:-https://github.com/YOURNAME/slipstream}"
+REPO="${SLIPSTREAM_REPO:-https://github.com/tdickers22-lgtm/slipstream}"
 
 apt-get update
 apt-get install -y python3 python3-venv python3-pip git
