@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -66,21 +68,26 @@ def test_lane_request_for_peer_without_url_raises() -> None:
         _lane_request(peer, "https://origin/x", 0, 1023, secret="")
 
 
-@pytest.mark.asyncio
-async def test_probe_peers_handles_unreachable_gracefully() -> None:
+def test_probe_peers_handles_unreachable_gracefully() -> None:
     registry = PeerRegistry()
     registry.add_url("http://127.0.0.1:1")  # very unlikely to be listening
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        probes = await _probe_peers(
-            client, registry, "https://origin.example/x", 1024, 256
-        )
-    assert probes == []
+
+    async def run() -> None:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            probes = await _probe_peers(
+                client, registry, "https://origin.example/x", 1024, 256
+            )
+        assert probes == []
+
+    asyncio.run(run())
 
 
-@pytest.mark.asyncio
-async def test_probe_peers_empty_registry_returns_empty() -> None:
-    async with httpx.AsyncClient() as client:
-        probes = await _probe_peers(
-            client, PeerRegistry(), "https://origin.example/x", 1024, 256
-        )
-    assert probes == []
+def test_probe_peers_empty_registry_returns_empty() -> None:
+    async def run() -> None:
+        async with httpx.AsyncClient() as client:
+            probes = await _probe_peers(
+                client, PeerRegistry(), "https://origin.example/x", 1024, 256
+            )
+        assert probes == []
+
+    asyncio.run(run())
