@@ -604,6 +604,13 @@ async def _run_transfer(
                 print("\nerror: download did not complete", file=sys.stderr)
                 for err in fatal_errors[-8:]:
                     print(f"  - {err}", file=sys.stderr)
+                if warnings:
+                    # Phase 2.7.3: on fatal exits show the per-lane warnings
+                    # too; otherwise the user has no way to see *why* the
+                    # helpers failed (401? 502? connection reset?).
+                    print("  --- lane errors leading up to failure ---", file=sys.stderr)
+                    for w in warnings[-8:]:
+                        print(f"  - {w}", file=sys.stderr)
                 os.close(fd)
                 print(f"partial state kept for resume: {tmp}", file=sys.stderr)
                 if transfer_id:
