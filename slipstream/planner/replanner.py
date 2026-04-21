@@ -48,10 +48,18 @@ class ReplanDecision:
 
 @dataclass
 class ReplannerConfig:
-    """Tunables controlling lane retirement."""
+    """Tunables controlling lane retirement.
+
+    Phase 2.5: ``min_chunks_per_lane`` default lowered from 2 to 1, and the
+    trigger now compares the *fastest* lane's chunk count rather than
+    requiring every lane to clear the threshold. The previous logic made
+    the replanner unable to retire stragglers: it waited for the slow lane
+    to do work before considering replanning, which is exactly the lane
+    we're trying to retire.
+    """
 
     observe_seconds: float = 4.0
-    min_chunks_per_lane: int = 2
+    min_chunks_per_lane: int = 1
     retire_floor_mbps: float = 1.0
     retire_floor_factor: float = 0.25
     keep_at_least: int = 1
@@ -90,7 +98,12 @@ class LiveReplanner:
         active = self.active_lanes()
         if len(active) <= self.config.keep_at_least:
             return False
-        return all(state.chunks_done >= self.config.min_chunks_per_lane for state in active)
+        # Phase 2.5: fire as soon as the *fastest* lane has cleared
+        # min_chunks_per_lane. The straggler we want to retire won't
+        # complete work during the observe window by definition.
+        return max(
+            (state.chunks_done for state in active), default=0
+        ) >= self.config.min_chunks_per_lane
 
     def decide(self) -> ReplanDecision:
         active = self.active_lanes()

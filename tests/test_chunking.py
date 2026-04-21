@@ -82,6 +82,22 @@ class TestWorkStealingHeadroom:
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
         assert chunks <= 32
 
+    def test_134mb_2lane_has_work_stealing_headroom(self) -> None:
+        """Phase 2.5 regression: the user's RIKEN trial got only 4 chunks
+        (2 per lane), so a 10x-slower lane had no room to be work-stolen
+        around. Widening the small-file branch to 300 MiB and using
+        lanes * 3 chunks gives 6+ chunks for this case."""
+        size = 134 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=2, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 6, f"expected >=6 chunks, got {chunks} (chunk_size={chunk_size})"
+
+    def test_256mb_3lane_has_work_stealing_headroom(self) -> None:
+        size = 256 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 9
+
 
 class TestBuildChunks:
     def test_all_chunks_cover_exact_range(self) -> None:

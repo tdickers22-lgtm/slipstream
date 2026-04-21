@@ -36,6 +36,22 @@ def test_retires_slow_lane_once_observe_window_passes() -> None:
     assert "fast" not in decision.retired
 
 
+def test_fires_when_only_fast_lane_has_done_chunks() -> None:
+    """Phase 2.5 regression: the straggler must not block the trigger."""
+    r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1))
+    fast = _lane("fast")
+    slow = _lane("slow")
+    r.register(fast)
+    r.register(slow)
+    # Only the fast lane has completed any work; the slow lane is stuck
+    # on its first chunk (bytes_done via record_chunk still 0).
+    r.record_chunk(fast, 50_000_000, 1.0)
+    time.sleep(0.01)
+    assert r.should_replan(), "trigger must fire when fast lane is ready"
+    decision = r.decide()
+    assert "slow" in decision.retired
+
+
 def test_keeps_at_least_one_lane() -> None:
     r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1, retire_floor_mbps=1_000_000.0))
     fast = _lane("fast")
