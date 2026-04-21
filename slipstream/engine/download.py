@@ -61,14 +61,29 @@ async def fetch_range_once(
     fd: int,
     secret: str,
     progress: tqdm,
+    source_size: int | None = None,
 ) -> tuple[str, bool]:
     """Fetch one byte range through ``lane``, writing at the correct offset.
 
     Returns ``(sha256_hex, cache_hit)``. Progress is rolled back on failure so
     a retry does not double-count bytes.
+
+    When ``source_size`` is known and the range covers the whole file, the
+    direct-lane path drops the Range header and accepts a 200 OK response.
+    Some servers deliver 200 responses meaningfully faster than the
+    semantically-equivalent 206 responses; this matches curl's wire format
+    for the single-lane-whole-file case.
     """
     expected = end - start + 1
-    request_url, params, headers, require_partial = _lane_request(lane, source_url, start, end, secret)
+    whole_file = (
+        lane.kind == "direct"
+        and source_size is not None
+        and start == 0
+        and end == source_size - 1
+    )
+    request_url, params, headers, require_partial = _lane_request(
+        lane, source_url, start, end, secret, whole_file=whole_file
+    )
 
     received = 0
     pos = start
@@ -105,7 +120,12 @@ async def fetch_range_once(
 
 
 def _lane_request(
-    lane: Lane, source_url: str, start: int, end: int, secret: str
+    lane: Lane,
+    source_url: str,
+    start: int,
+    end: int,
+    secret: str,
+    whole_file: bool = False,
 ) -> tuple[str, dict | None, dict, bool]:
     """Resolve a range request to (url, params, headers, require_206)."""
     if lane.kind in ("helper", "peer"):
@@ -119,6 +139,11 @@ def _lane_request(
             headers,
             False,
         )
+    if whole_file:
+        # Phase 2.7.2: single-chunk direct that covers the whole file - send a
+        # plain GET like curl does. Some servers deliver 200 OK materially
+        # faster than the semantically-equivalent 206 Partial Content.
+        return source_url, None, {"Accept-Encoding": "identity"}, False
     headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
     return source_url, None, headers, True
 
@@ -151,6 +176,7 @@ async def _worker(
     manifest: dict,
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
+    source_size: int | None = None,
 ) -> None:
     consecutive_failures = 0
 
@@ -171,7 +197,8 @@ async def _worker(
             chunk.attempts += 1
             t0 = time.perf_counter()
             sha256, cache_hit = await fetch_range_once(
-                client, lane, source_url, chunk.start, chunk.end, fd, secret, progress
+                client, lane, source_url, chunk.start, chunk.end, fd, secret, progress,
+                source_size=source_size,
             )
             elapsed = time.perf_counter() - t0
             lane.chunks_done += 1
@@ -218,6 +245,7 @@ async def run_chunk_queue(
     max_chunk_attempts: int,
     manifest: dict,
     manifest_path: Path,
+    source_size: int | None = None,
 ) -> tuple[list[str], list[str]]:
     """Run a work-stealing chunk queue across all ``lanes`` until drain or stop."""
     queue: asyncio.Queue[RangeChunk] = asyncio.Queue()
@@ -233,7 +261,7 @@ async def run_chunk_queue(
             _worker(
                 client, lane, source_url, fd, secret, progress, queue, stop_event,
                 warnings, fatal_errors, max_chunk_attempts, manifest, manifest_path,
-                manifest_lock,
+                manifest_lock, source_size=source_size,
             )
         )
         for lane in lanes
@@ -570,6 +598,7 @@ async def _run_transfer(
             fatal_errors, warnings = await run_chunk_queue(
                 client, lanes, source.final_url, fd, secret, progress,
                 pending_chunks, max_chunk_attempts, manifest, manifest_path,
+                source_size=source.size,
             )
             if fatal_errors:
                 print("\nerror: download did not complete", file=sys.stderr)

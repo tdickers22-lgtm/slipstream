@@ -36,6 +36,30 @@ def test_lane_request_for_peer_uses_fetch_endpoint() -> None:
     assert require_206 is False
 
 
+def test_lane_request_direct_whole_file_drops_range_header() -> None:
+    """Phase 2.7.2: a direct lane pulling the entire file sends a plain GET
+    (no Range header, accepts 200 OK) to match curl's wire format. Some
+    servers deliver 200 responses faster than 206 partial-content responses."""
+    direct = Lane(kind="direct", label="direct")
+    url, params, headers, require_206 = _lane_request(
+        direct, "https://origin/big.iso", 0, 1000, secret="", whole_file=True
+    )
+    assert url == "https://origin/big.iso"
+    assert params is None
+    assert "Range" not in headers
+    assert require_206 is False
+
+
+def test_lane_request_direct_partial_keeps_range_header() -> None:
+    """Only the whole-file case drops Range; partial ranges still send it."""
+    direct = Lane(kind="direct", label="direct")
+    _, _, headers, require_206 = _lane_request(
+        direct, "https://origin/big.iso", 100, 999, secret="", whole_file=False
+    )
+    assert headers["Range"] == "bytes=100-999"
+    assert require_206 is True
+
+
 def test_lane_request_for_peer_without_url_raises() -> None:
     peer = Lane(kind="peer", label="peer:laptop", helper_url=None)
     with pytest.raises(DownloadError):
