@@ -78,6 +78,12 @@ class Lane:
     errors: int = 0
     elapsed_s: float = 0.0
     cache_hits: int = 0
+    # Phase 2.6: track bytes/time that came from a helper cache hit so we
+    # can exclude them from post-transfer prior updates. Cache bytes are
+    # served at local-disk speed, which is not representative of the
+    # lane's real source-fetch throughput and pollutes future planning.
+    cache_bytes: int = 0
+    cache_elapsed_s: float = 0.0
     active: bool = True
 
     @property
@@ -91,3 +97,12 @@ class Lane:
         if self.elapsed_s <= 0:
             return 0.0
         return (self.bytes_done * 8) / (self.elapsed_s * 1e6)
+
+    @property
+    def non_cache_mbps(self) -> float:
+        """Mbps from real source-fetch work only, excluding cache hits."""
+        non_cache_bytes = self.bytes_done - self.cache_bytes
+        non_cache_elapsed = self.elapsed_s - self.cache_elapsed_s
+        if non_cache_bytes <= 0 or non_cache_elapsed <= 0:
+            return 0.0
+        return (non_cache_bytes * 8) / (non_cache_elapsed * 1e6)

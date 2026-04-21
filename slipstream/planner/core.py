@@ -12,9 +12,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from urllib.parse import urlparse
+
 from ..constants import MIB
 from ..models import DirectProbe, HelperProbe
 from ..utils import helper_label
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+
+
+def _is_loopback_endpoint(endpoint: str | None) -> bool:
+    """Return True when ``endpoint`` resolves to a loopback host.
+
+    A loopback peer shares the target device's physical network interface,
+    so adding it to a hybrid plan does NOT add bandwidth - it just splits
+    the existing uplink with the direct lane. Loopback peers are still
+    useful for *cached* chunks (disk-speed serve), but not for fresh
+    fetches from the source. The planner treats them accordingly.
+    """
+    if not endpoint:
+        return False
+    try:
+        host = (urlparse(endpoint).hostname or "").lower()
+    except ValueError:
+        return False
+    if host in _LOOPBACK_HOSTS:
+        return True
+    return host.startswith("127.") or host.startswith("169.254.")
 from .models import (
     DeviceContext,
     LaneCapability,
@@ -96,6 +120,9 @@ def helper_lane_from_probe(probe: HelperProbe) -> LaneCapability:
 
 def peer_lane_from_probe(probe: HelperProbe) -> LaneCapability:
     """Convert a LAN peer HelperProbe (from TwoLegProbe.to_helper_probe()) into a lane."""
+    tags = list(probe.region.split()) if probe.region else ["lan-peer"]
+    if _is_loopback_endpoint(probe.url):
+        tags.append("loopback")
     return LaneCapability(
         kind=LaneKind.LOCAL_PEER,
         label=f"peer:{helper_label(probe.url)}",
@@ -103,7 +130,7 @@ def peer_lane_from_probe(probe: HelperProbe) -> LaneCapability:
         throughput_mbps=probe.probe_mbps or None,
         rtt_ms=probe.fetch_rtt_ms or probe.origin_rtt_ms,
         trust_level="peer",
-        tags=(probe.region,) if probe.region else ("lan-peer",),
+        tags=tuple(tags),
     )
 
 
@@ -250,30 +277,40 @@ def _generate_candidates(
         yield PlanCandidate(lanes=(relay,), rationale=f"{relay.kind.value} solo: {relay.label}")
 
     if mode in {"auto", "hybrid"} and relays:
-        best = sorted(relays, key=lambda r: r.throughput_mbps or 0.0, reverse=True)[
-            : cfg.max_hybrid_helpers
-        ]
-        if peers:
-            best_peer = max(peers, key=lambda p: p.throughput_mbps or 0.0)
-            if best_peer not in best:
-                best = [best_peer, *[r for r in best if r is not best_peer]][
-                    : cfg.max_hybrid_helpers
-                ]
-        if direct:
+        # Phase 2.6: loopback peers share the target's uplink with direct,
+        # so including them in a "direct + peer" hybrid only *splits*
+        # bandwidth, never adds it. Exclude them from hybrid-with-direct
+        # candidates. They remain available as peer-solo candidates for
+        # cache-warm transfers.
+        best_hybrid = sorted(
+            (r for r in relays if "loopback" not in r.tags),
+            key=lambda r: r.throughput_mbps or 0.0,
+            reverse=True,
+        )[: cfg.max_hybrid_helpers]
+        non_loopback_peers = [p for p in peers if "loopback" not in p.tags]
+        if non_loopback_peers:
+            best_peer = max(non_loopback_peers, key=lambda p: p.throughput_mbps or 0.0)
+            if best_peer not in best_hybrid:
+                best_hybrid = [
+                    best_peer,
+                    *[r for r in best_hybrid if r is not best_peer],
+                ][: cfg.max_hybrid_helpers]
+        if direct and best_hybrid:
             if horizon != "tiny":
                 yield PlanCandidate(
-                    lanes=(direct, *best),
+                    lanes=(direct, *best_hybrid),
                     rationale="hybrid: direct + top relays",
                 )
-            if horizon == "large" and len(best) >= 2:
+            if horizon == "large" and len(best_hybrid) >= 2:
                 yield PlanCandidate(
-                    lanes=(direct, *best[:2]),
+                    lanes=(direct, *best_hybrid[:2]),
                     rationale="hybrid: direct + top 2 relays",
                 )
-        yield PlanCandidate(
-            lanes=tuple(best),
-            rationale=f"relays: top {len(best)}",
-        )
+        if best_hybrid:
+            yield PlanCandidate(
+                lanes=tuple(best_hybrid),
+                rationale=f"relays: top {len(best_hybrid)}",
+            )
 
 
 def _select(

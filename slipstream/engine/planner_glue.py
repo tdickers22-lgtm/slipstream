@@ -184,11 +184,20 @@ def update_priors_from_lanes(
     engine_lanes: list[Lane],
     plan_lanes: tuple[LaneCapability, ...],
 ) -> None:
-    """Update persistent priors with actually-measured lane throughput."""
+    """Update persistent priors with actually-measured lane throughput.
+
+    Phase 2.6: uses each lane's ``non_cache_mbps`` so cache hits don't
+    inflate a peer's recorded throughput. A lane that served entirely
+    from cache (non_cache_mbps == 0) is skipped entirely rather than
+    treated as a 0 Mbps lane - we simply have no new honest measurement
+    for it this transfer.
+    """
     for engine_lane, cap in zip(engine_lanes, plan_lanes):
         if engine_lane.bytes_done <= 0 or engine_lane.elapsed_s <= 0:
             continue
-        mbps = engine_lane.measured_mbps
+        mbps = engine_lane.non_cache_mbps
+        if mbps <= 0:
+            continue  # all cache, no honest signal to record
         lane_id = "direct" if engine_lane.kind == "direct" else engine_lane.id
         priors.update(destination_url, lane_id, mbps, cap.rtt_ms)
     priors.save()

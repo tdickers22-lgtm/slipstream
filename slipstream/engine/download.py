@@ -179,6 +179,8 @@ async def _worker(
             lane.elapsed_s += elapsed
             if cache_hit:
                 lane.cache_hits += 1
+                lane.cache_bytes += chunk.size
+                lane.cache_elapsed_s += elapsed
             await mark_chunk_done(manifest, manifest_path, manifest_lock, chunk, sha256, lane)
             consecutive_failures = 0
         except (httpx.HTTPError, DownloadError, OSError) as e:

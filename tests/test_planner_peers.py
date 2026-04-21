@@ -67,8 +67,10 @@ class TestPlannerWithPeers:
         assert kinds == [LaneKind.DIRECT]
 
     def test_candidates_include_peer_solo_and_hybrid(self) -> None:
+        # Phase 2.6: loopback peers don't get hybrid candidates. Use a
+        # non-loopback LAN address so the hybrid path is still exercised.
         direct = DirectProbe(ok=True, probe_mbps=50.0, first_byte_ms=50.0, score=40.0)
-        peers = [_peer_probe("http://127.0.0.1:8001", 200.0, rtt_ms=5.0)]
+        peers = [_peer_probe("http://192.168.1.5:8001", 200.0, rtt_ms=5.0)]
         result = planner_plan(_intent(500 * MIB), direct, [], peer_probes=peers)
         rationales = {e.plan.rationale for e in result.candidates}
         assert any("local_peer solo" in r for r in rationales)
