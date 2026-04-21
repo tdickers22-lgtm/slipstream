@@ -15,12 +15,27 @@ class TestChooseChunkSize:
     def test_requested_capped_to_file_size(self) -> None:
         assert choose_chunk_size(size=4 * MIB, lane_count=1, requested=64 * MIB) == 4 * MIB
 
-    def test_auto_clamps_to_min(self) -> None:
-        assert choose_chunk_size(size=200 * MIB, lane_count=1, requested=None) >= MIN_AUTO_CHUNK
+    def test_auto_respects_min_on_big_multi_lane(self) -> None:
+        """MIN_AUTO_CHUNK is a floor for multi-lane chunks when per-lane
+        size exceeds it; small multi-lane files intentionally go smaller
+        to maximize work-stealing parallelism (Phase 2.1-2.5)."""
+        size = 2 * 1024 * MIB
+        assert choose_chunk_size(size=size, lane_count=4, requested=None) >= MIN_AUTO_CHUNK
 
-    def test_auto_clamps_to_max(self) -> None:
+    def test_auto_clamps_to_max_multi_lane(self) -> None:
+        """MAX ceiling applies when we're actually splitting for parallelism."""
         size = 10 * 1024 * MIB
-        assert choose_chunk_size(size=size, lane_count=1, requested=None) <= MAX_AUTO_CHUNK
+        assert choose_chunk_size(size=size, lane_count=4, requested=None) <= MAX_AUTO_CHUNK
+
+    def test_single_lane_returns_whole_file(self) -> None:
+        """Phase 2.7: a single-lane transfer gets one chunk = the whole file.
+
+        Splitting a single-lane transfer creates serial connections that
+        each pay fresh TCP slow-start, making Slipstream strictly slower
+        than a plain curl stream.
+        """
+        size = 500 * MIB
+        assert choose_chunk_size(size=size, lane_count=1, requested=None) == size
 
     def test_result_is_whole_mib(self) -> None:
         chunk = choose_chunk_size(size=500 * MIB, lane_count=4, requested=None)

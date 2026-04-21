@@ -370,7 +370,10 @@ async def download(
             return await download_direct_whole(probe, source, output, force)
 
         direct_probe = None
-        if mode != "helpers":
+        # Phase 2.7: the direct probe only exists to score direct against
+        # helpers. In --mode direct we aren't considering helpers at all, so
+        # the probe is ~1-2s of pure overhead on high-RTT links. Skip it.
+        if mode not in {"helpers", "direct"}:
             direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
             if direct_probe.ok:
                 extra = (

@@ -36,15 +36,19 @@ def choose_chunk_size(
         return min(size, requested)
 
     lanes = max(lane_count, 1)
+    # Phase 2.7: single-lane transfers use ONE chunk. Splitting a single-lane
+    # transfer into multiple chunks creates serial connections that each pay
+    # fresh TCP slow-start + TLS, making Slipstream strictly slower than a
+    # plain curl stream. Multi-lane transfers still need chunks for work
+    # stealing; single-lane gets one long connection just like curl does.
+    if lanes <= 1:
+        return size
     if size <= 300 * MIB:
         # Small/medium files need lots of work-stealing headroom because a
         # single slow lane with an equal-sized chunk becomes a straggler.
         # Phase 2.2/2.5: 3x lanes (capped at 32) gives fast lanes room to
         # drain the queue while slow lanes contribute what they can.
-        # Phase 2.5 widened this branch from 100 MiB to 300 MiB - a
-        # 134 MB / 2-lane transfer was getting only 4 chunks under the old
-        # rule, leaving the slow lane with a 34 MB straggler chunk.
-        target_chunks = min(32, max(lanes * 3, 4)) if lanes > 1 else 1
+        target_chunks = min(32, max(lanes * 3, 4))
     elif size <= lanes * MAX_AUTO_CHUNK:
         target_chunks = max(lanes * 3, 3)
     elif size <= 1024 * MIB:
