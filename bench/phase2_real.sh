@@ -95,10 +95,12 @@ if [ -z "${SLIPSTREAM_SECRET:-}" ]; then
 fi
 
 echo
-pf=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 -I "$URL" || echo "fail")
-echo "[pre-flight] HEAD $URL -> $pf"
-if [ "$pf" != "200" ] && [ "$pf" != "206" ] && [ "$pf" != "403" ]; then
-    echo "[abort] source URL is not reachable or returns $pf; pick a different SLIPSTREAM_TRIAL_URL"
+pf_head=$(curl -s -o /dev/null -w "%{http_code}" --max-time 12 -I -L "$URL" || echo "000")
+pf_range=$(curl -s -o /dev/null -w "%{http_code}" --max-time 12 -L -H "Range: bytes=0-1023" "$URL" || echo "000")
+echo "[pre-flight] HEAD  $URL -> $pf_head"
+echo "[pre-flight] RANGE $URL -> $pf_range"
+if [[ ! "$pf_head" =~ ^(200|206|301|302|303|307|308|403)$ ]] && [[ ! "$pf_range" =~ ^(200|206|403)$ ]]; then
+    echo "[abort] source URL is not reachable (HEAD=$pf_head RANGE=$pf_range); pick a different SLIPSTREAM_TRIAL_URL"
     exit 2
 fi
 

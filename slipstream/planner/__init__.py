@@ -30,6 +30,7 @@ from .models import (
     PlanEstimate,
     TransferIntent,
 )
+from .explanation import explain_planning_result
 from .objective import ObjectiveConfig, estimate_plan
 from .priors import PriorMetrics, PriorsStore
 from .replanner import LaneLive, LiveReplanner, ReplanDecision, ReplannerConfig
@@ -54,6 +55,7 @@ __all__ = [
     "TransferIntent",
     "direct_lane_from_probe",
     "estimate_plan",
+    "explain_planning_result",
     "helper_lane_from_probe",
     "horizon_for",
     "peer_lane_from_probe",

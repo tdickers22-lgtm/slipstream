@@ -82,3 +82,64 @@ class TestEstimatePlan:
         slow = _helper("slow", 100, rtt_ms=500)
         est = estimate_plan(PlanCandidate(lanes=(fast, slow)), size_bytes=1024, config=cfg)
         assert est.breakdown["start_s"] == pytest.approx(0.5)
+
+    def test_direct_penalty_applies_only_in_mixed_plans(self) -> None:
+        cfg = ObjectiveConfig(
+            unknown_rtt_ms=0.0,
+            unknown_mbps=100.0,
+            finalize_seconds=0.0,
+            parallelism_efficiency=1.0,
+            direct_contention_penalty=0.5,
+        )
+        size = 100 * 1024 * 1024
+
+        direct_solo = estimate_plan(PlanCandidate(lanes=(_direct(100, 0),)), size_bytes=size, config=cfg)
+        mixed = estimate_plan(
+            PlanCandidate(lanes=(_direct(100, 0), _helper("h1", 100, 0))),
+            size_bytes=size,
+            config=cfg,
+        )
+
+        # Solo direct lane should not be penalized.
+        assert direct_solo.breakdown["steady_s"] == pytest.approx((size * 8) / (100 * 1e6))
+        # In mixed plans, only direct gets discounted: 100 * 0.5 + 100 = 150 Mbps.
+        assert mixed.breakdown["steady_s"] == pytest.approx((size * 8) / (150 * 1e6))
+
+    def test_energy_penalty_per_extra_relay(self) -> None:
+        cfg = ObjectiveConfig(
+            unknown_rtt_ms=0.0,
+            unknown_mbps=100.0,
+            finalize_seconds=0.0,
+            parallelism_efficiency=1.0,
+            energy_penalty_s=0.05,
+        )
+        size = 10 * 1024 * 1024
+        one = estimate_plan(
+            PlanCandidate(lanes=(_helper("h1", 100, 0),)),
+            size_bytes=size,
+            config=cfg,
+        )
+        three = estimate_plan(
+            PlanCandidate(
+                lanes=(_helper("h1", 100, 0), _helper("h2", 100, 0), _helper("h3", 100, 0))
+            ),
+            size_bytes=size,
+            config=cfg,
+        )
+        assert one.breakdown["energy_s"] == pytest.approx(0.0)
+        assert three.breakdown["energy_s"] == pytest.approx(0.10)
+        cfg_no_e = ObjectiveConfig(
+            unknown_rtt_ms=0.0,
+            unknown_mbps=100.0,
+            finalize_seconds=0.0,
+            parallelism_efficiency=1.0,
+            energy_penalty_s=0.0,
+        )
+        three_without = estimate_plan(
+            PlanCandidate(
+                lanes=(_helper("h1", 100, 0), _helper("h2", 100, 0), _helper("h3", 100, 0))
+            ),
+            size_bytes=size,
+            config=cfg_no_e,
+        )
+        assert three.expected_seconds == pytest.approx(three_without.expected_seconds + 0.10)

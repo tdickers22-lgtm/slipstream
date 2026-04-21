@@ -18,6 +18,7 @@ from ..planner import (
     PlanningResult,
     PriorsStore,
     ReplannerConfig,
+    explain_planning_result,
 )
 from ..telemetry import Event, EventKind, TelemetryEmitter, get_emitter
 
@@ -81,6 +82,7 @@ def emit_plan_selected(
             transfer_id=transfer_id,
             payload={
                 "horizon": result.horizon,
+                "explanation": explain_planning_result(result),
                 "chosen": {
                     "rationale": result.chosen.plan.rationale,
                     "expected_seconds": result.chosen.expected_seconds,

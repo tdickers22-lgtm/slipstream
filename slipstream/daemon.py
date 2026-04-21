@@ -8,12 +8,14 @@ import secrets
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from .client import DEFAULT_PROBE_BYTES, download, safe_filename, upload_file
+from .peers.auth import DEFAULT_PATH as PEERS_FILE
+from .peers.auth import PeerCredential, load_credentials, save_credentials
 
 DEFAULT_DOWNLOAD_DIR = Path(os.environ.get("SLIPSTREAM_DOWNLOAD_DIR", "~/Downloads")).expanduser()
 
@@ -42,6 +44,14 @@ class UploadRequest(BaseModel):
     max_helpers: int = 0
     chunk_size: int | None = None
     probe_bytes: int = DEFAULT_PROBE_BYTES
+
+
+class PeerConfigBody(BaseModel):
+    """Trusted LAN peer entry (written to ``~/.slipstream/peers.json``)."""
+
+    url: str
+    secret: str = ""
+    name: str = ""
 
 
 @dataclass
@@ -191,6 +201,39 @@ async def create_upload(req: UploadRequest):
     jobs[job_id] = job
     asyncio.create_task(_run_upload_job(job, req))
     return asdict(job)
+
+
+@app.get("/peers")
+async def list_configured_peers():
+    """Peers the user has approved for LAN relay (same file as CLI ``--peer``)."""
+    return {"peers": [asdict(c) for c in load_credentials()], "path": str(PEERS_FILE)}
+
+
+@app.post("/peers")
+async def add_configured_peer(body: PeerConfigBody):
+    parsed = urlparse(body.url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(400, "url must be absolute http(s)")
+    cred = PeerCredential(
+        url=body.url.strip(),
+        secret=body.secret.strip(),
+        name=body.name.strip(),
+    )
+    existing = {c.url: c for c in load_credentials()}
+    existing[cred.url] = cred
+    save_credentials(list(existing.values()))
+    return {"ok": True, "path": str(PEERS_FILE), "count": len(existing)}
+
+
+@app.delete("/peers")
+async def remove_configured_peer(url: str):
+    target = unquote(url).strip()
+    creds = load_credentials()
+    kept = [c for c in creds if c.url != target]
+    if len(kept) == len(creds):
+        raise HTTPException(404, "peer url not in list")
+    save_credentials(kept)
+    return {"ok": True, "removed": target, "count": len(kept)}
 
 
 def run() -> None:

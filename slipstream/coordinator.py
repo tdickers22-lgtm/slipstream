@@ -1,7 +1,11 @@
 """Slipstream coordinator: returns the list of helpers for a client to use.
 
-v1 is intentionally dumb: it reads helpers.json on every request and returns
-the full list. ASN-scored selection is future work.
+Loads ``helpers.json`` (JSON array of helper base URLs). Optional
+``SLIPSTREAM_HELPER_METADATA`` JSON file supplies per-helper weights and
+reliability counters; :func:`GET /helpers` reorders the list by descending
+score when metadata exists (same response shape as before).
+
+Detailed scores and reasons are available from ``GET /helpers/recommendations``.
 """
 
 import json
@@ -12,11 +16,15 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
 
+from .coordinator_scoring import load_metadata, rank_helpers
+
 log = logging.getLogger("slipstream.coordinator")
 
-app = FastAPI(title="Slipstream Coordinator", version="0.1.0")
+app = FastAPI(title="Slipstream Coordinator", version="0.2.0")
 
 HELPERS_FILE = Path(os.environ.get("SLIPSTREAM_HELPERS", "helpers.json"))
+
+_METADATA_CACHE: tuple[str, dict[str, dict]] = ("", {})
 
 
 def _validate_helper(url: str) -> None:
@@ -47,17 +55,73 @@ def load_helpers() -> list[str]:
     return data
 
 
+def _cached_metadata() -> dict[str, dict]:
+    global _METADATA_CACHE
+    path = os.environ.get("SLIPSTREAM_HELPER_METADATA", "") or ""
+    if not path:
+        return {}
+    p = Path(path).expanduser()
+    try:
+        key = f"{p.resolve()}:{p.stat().st_mtime_ns}"
+    except OSError:
+        return {}
+    if key != _METADATA_CACHE[0]:
+        _METADATA_CACHE = (key, load_metadata(p))
+    return _METADATA_CACHE[1]
+
+
+def ordered_helpers(destination: str | None = None, client_region_hint: str | None = None) -> list[str]:
+    """Return helpers from disk, optionally reordered by coordinator scoring."""
+    urls = load_helpers()
+    meta = _cached_metadata()
+    if not meta or not urls:
+        return urls
+    ranked = rank_helpers(urls, destination=destination, client_region_hint=client_region_hint, metadata=meta)
+    return [r.url for r in ranked]
+
+
 @app.get("/health")
 async def health():
     try:
-        return {"status": "ok", "helpers": len(load_helpers())}
+        n = len(load_helpers())
+        meta = _cached_metadata()
+        return {"status": "ok", "helpers": n, "scoring": bool(meta)}
     except HTTPException:
         return {"status": "degraded", "helpers": 0}
 
 
 @app.get("/helpers")
-async def helpers(destination: str | None = None):
-    return {"helpers": load_helpers()}
+async def helpers(
+    destination: str | None = None,
+    client_region: str | None = None,
+):
+    return {"helpers": ordered_helpers(destination=destination, client_region_hint=client_region)}
+
+
+@app.get("/helpers/recommendations")
+async def helpers_recommendations(
+    destination: str | None = None,
+    client_region: str | None = None,
+    limit: int = 32,
+):
+    """Ranked helpers with scores and short rationale strings (debug / UI)."""
+    urls = load_helpers()
+    meta = _cached_metadata()
+    ranked = rank_helpers(
+        urls,
+        destination=destination,
+        client_region_hint=client_region,
+        metadata=meta,
+    )
+    if limit > 0:
+        ranked = ranked[:limit]
+    return {
+        "destination": destination,
+        "recommendations": [
+            {"url": r.url, "score": r.score, "region": r.region, "reason": r.reason}
+            for r in ranked
+        ],
+    }
 
 
 def run():
