@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Local integration test: origin + coordinator + helper + slipstream.
 #
-#   ./scripts/run_local_stack_test.sh           # small file, --mode auto (often direct-only)
-#   ./scripts/run_local_stack_test.sh helpers   # ~24 MiB, --mode helpers (uses relay helper)
+#   ./scripts/run_local_stack_test.sh              # 2 MiB, --mode auto (often direct-only)
+#   ./scripts/run_local_stack_test.sh helpers    # ~24 MiB, --mode helpers (relay)
+#   ./scripts/run_local_stack_test.sh auto-large # 120 MiB zeros, --mode auto (planner may use helpers)
+#   ./scripts/run_local_stack_test.sh helpers-large # 200 MiB zeros, --mode helpers (stress relay)
 #
 # Artifacts:  $REPO/.slipstream-local-runs/run-<timestamp>/
 # Latest link: $REPO/.slipstream-local-runs/latest  ->  same directory
@@ -14,8 +16,8 @@ cd "$REPO" || exit 1
 
 MODE="${1:-auto}"
 case "$MODE" in
-  auto|helpers) ;;
-  *) echo "usage: $0 [auto|helpers]"; exit 2 ;;
+  auto|helpers|auto-large|helpers-large) ;;
+  *) echo "usage: $0 [auto|helpers|auto-large|helpers-large]"; exit 2 ;;
 esac
 
 test -f "$REPO/scripts/local_origin_range.py" || {
@@ -31,15 +33,26 @@ RUN_ROOT="$REPO/.slipstream-local-runs"
 RUN="$RUN_ROOT/run-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN"
 
-if [[ "$MODE" == "helpers" ]]; then
-  # Large enough for multiple chunks at 4 MiB; not huge (faster dd than 100+ MiB).
-  MB=24
-  dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count="$MB" 2>/dev/null
-  SLIP_ARGS=(--mode helpers --chunk-size 4m)
-else
-  dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count=2 2>/dev/null
-  SLIP_ARGS=(--mode auto)
-fi
+case "$MODE" in
+  auto)
+    dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count=2 2>/dev/null
+    SLIP_ARGS=(--mode auto)
+    ;;
+  helpers)
+    MB=24
+    dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count="$MB" 2>/dev/null
+    SLIP_ARGS=(--mode helpers --chunk-size 4m)
+    ;;
+  auto-large)
+    # >100 MiB so auto-mode skip-heuristics rarely suppress helper discovery; zeros = fast dd.
+    dd if=/dev/zero of="$RUN/source.bin" bs=1048576 count=120 2>/dev/null
+    SLIP_ARGS=(--mode auto)
+    ;;
+  helpers-large)
+    dd if=/dev/zero of="$RUN/source.bin" bs=1048576 count=200 2>/dev/null
+    SLIP_ARGS=(--mode helpers --chunk-size 8m)
+    ;;
+esac
 
 export ORIGIN_FILE="$RUN/source.bin" ORIGIN_PORT=19998
 python3 "$REPO/scripts/local_origin_range.py" >"$RUN/origin.log" 2>&1 &
@@ -113,7 +126,17 @@ if p.exists():
     bill = sum(1 for _ in p.open())
 
 base_ok = bool(ok and sha_ok and rc == 0)
-overall_ok = base_ok and (helper_mentions if mode == "helpers" else True)
+if mode in ("helpers", "helpers-large"):
+    overall_ok = base_ok and helper_mentions
+else:
+    overall_ok = base_ok
+
+if mode in ("helpers", "helpers-large"):
+    note = "helpers mode: ok requires a lane line containing 18081 (relay)"
+elif mode == "auto-large":
+    note = "120 MiB auto: planner may use hybrid/helpers (not required for ok)"
+else:
+    note = "small auto: often direct-only (expected)"
 
 summary = {
     "ok": overall_ok,
@@ -127,11 +150,7 @@ summary = {
     "billing_lines": bill,
     "log_suggests_direct_only": direct_only,
     "log_mentions_helper_lane": helper_mentions,
-    "note": (
-        "helpers mode: ok requires a lane line containing 18081 (relay)"
-        if mode == "helpers"
-        else "auto mode on small file often skips helpers (expected)"
-    ),
+    "note": note,
 }
 (run / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary, indent=2))
