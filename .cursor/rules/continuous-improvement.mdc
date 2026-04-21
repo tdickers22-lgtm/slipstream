@@ -1,0 +1,11 @@
+---
+description: Default to ongoing implementation and optimization without waiting for "continue"
+alwaysApply: true
+---
+
+# Continuous improvement
+
+- After completing a task, **bias toward the next valuable step**: performance, reliability, tests, DX, or small cleanups that clearly relate to the current work.
+- **Do not** expand scope into unrelated refactors, new docs the user did not ask for, or gratuitous rewrites.
+- **Do** run the relevant test command (`pytest`) after substantive Python changes when practical.
+- **Pause** only for secrets/credentials, ambiguous product decisions, or risky behavior that needs explicit approval.
