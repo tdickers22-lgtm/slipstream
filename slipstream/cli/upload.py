@@ -1,0 +1,102 @@
+"""Argparse entrypoint for the ``slipstream upload`` CLI."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
+from ..engine.upload import upload_file
+from ..manifests.upload import upload_manifest_path_for
+from ..utils import parse_size
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="slipstream upload",
+        description=(
+            "Upload a file through adaptive direct/helper chunk lanes when the receiver "
+            "supports Content-Range PUT."
+        ),
+    )
+    p.add_argument("file", help="local file to upload")
+    p.add_argument("url", help="absolute HTTP(S) upload target")
+    p.add_argument(
+        "-c", "--coordinator",
+        default=os.environ.get("SLIPSTREAM_COORDINATOR", DEFAULT_COORDINATOR),
+        help="coordinator base URL (env: SLIPSTREAM_COORDINATOR)",
+    )
+    p.add_argument(
+        "-s", "--secret",
+        default=os.environ.get("SLIPSTREAM_SECRET", ""),
+        help="shared secret for helper auth (env: SLIPSTREAM_SECRET)",
+    )
+    p.add_argument("-f", "--force", action="store_true", help="ignore any existing upload manifest")
+    p.add_argument(
+        "--mode", choices=("auto", "direct", "hybrid", "helpers"), default="auto",
+        help="lane selection mode (default: auto)",
+    )
+    p.add_argument(
+        "--upload-protocol", choices=("auto", "content-range", "single-put"), default="auto",
+        help="upload protocol (default: auto)",
+    )
+    p.add_argument(
+        "--upload-header", action="append", default=[],
+        help="header to forward to the upload target, e.g. 'Authorization: Bearer ...'",
+    )
+    p.add_argument(
+        "--content-type", default="application/octet-stream",
+        help="Content-Type for the upload body",
+    )
+    p.add_argument(
+        "--no-resume", action="store_true",
+        help="ignore any existing upload manifest and restart local upload state",
+    )
+    p.add_argument(
+        "--max-helpers", type=int, default=0,
+        help="maximum helpers to select after probing (default: all usable helpers)",
+    )
+    p.add_argument(
+        "--chunk-size", type=parse_size, default=None,
+        help="fixed chunk size, e.g. 32m or 64m (default: auto)",
+    )
+    p.add_argument(
+        "--probe-bytes", type=parse_size, default=DEFAULT_PROBE_BYTES,
+        help="bytes to upload to each helper when scoring it (default: 256k)",
+    )
+    p.add_argument(
+        "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
+        help=f"max attempts for an upload chunk before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
+    )
+    return p
+
+
+def upload_cli_main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    if args.max_helpers < 0:
+        print("error: --max-helpers must be >= 0", file=sys.stderr)
+        sys.exit(2)
+    if args.chunk_attempts < 1:
+        print("error: --chunk-attempts must be >= 1", file=sys.stderr)
+        sys.exit(2)
+
+    try:
+        rc = asyncio.run(
+            upload_file(
+                Path(args.file), args.url, args.coordinator, args.secret, args.force,
+                args.mode, not args.no_resume, args.max_helpers, args.chunk_size,
+                args.probe_bytes, args.chunk_attempts, args.upload_protocol,
+                args.upload_header, args.content_type,
+            )
+        )
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        print(
+            f"upload manifest kept for resume: {upload_manifest_path_for(Path(args.file), args.url)}",
+            file=sys.stderr,
+        )
+        sys.exit(130)
+    sys.exit(rc)

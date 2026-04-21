@@ -1,0 +1,212 @@
+"""Regression tests for download + upload manifest helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from slipstream.chunking import build_chunks
+from slipstream.constants import MANIFEST_VERSION
+from slipstream.manifests.download import (
+    chunks_from_manifest,
+    make_manifest,
+    manifest_is_compatible,
+    manifest_path_for,
+    mark_chunk_done,
+    part_path_for,
+    prepare_resume_state,
+)
+from slipstream.manifests.upload import (
+    make_upload_manifest,
+    mark_upload_chunk_done,
+    prepare_upload_resume_state,
+    upload_manifest_is_compatible,
+    upload_manifest_path_for,
+)
+from slipstream.models import Lane, SourceInfo
+
+
+def _source(size: int = 1024) -> SourceInfo:
+    return SourceInfo(final_url="https://example.com/file.bin", size=size, supports_ranges=True)
+
+
+class TestDownloadManifestPaths:
+    def test_part_path_appends_part(self, tmp_path: Path) -> None:
+        output = tmp_path / "foo.iso"
+        assert part_path_for(output).name == "foo.iso.part"
+
+    def test_manifest_path_appends_manifest_json(self, tmp_path: Path) -> None:
+        output = tmp_path / "foo.iso"
+        assert manifest_path_for(output).name == "foo.iso.part.manifest.json"
+
+
+class TestMakeManifest:
+    def test_contains_version_and_chunks(self) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        assert m["version"] == MANIFEST_VERSION
+        assert m["size"] == 300
+        assert m["chunk_size"] == 100
+        assert len(m["chunks"]) == 3
+        for item in m["chunks"]:
+            assert item["status"] == "pending"
+
+    def test_manifest_is_compatible_true_when_matching(self) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        assert manifest_is_compatible(m, source)
+
+    def test_manifest_is_compatible_false_when_size_differs(self) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        other = _source(400)
+        assert not manifest_is_compatible(m, other)
+
+
+class TestChunksFromManifest:
+    def test_all_chunks(self) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        m["chunks"][0]["status"] = "done"
+        assert len(chunks_from_manifest(m)) == 3
+
+    def test_only_pending(self) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        m["chunks"][0]["status"] = "done"
+        pending = chunks_from_manifest(m, only_pending=True)
+        assert len(pending) == 2
+        assert pending[0].index == 1
+
+
+class TestPrepareResumeState:
+    def test_creates_fresh_manifest_and_truncated_part(self, tmp_path: Path) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+        tmp, mf_path, manifest, pending, completed, reused = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+        assert not reused
+        assert completed == 0
+        assert len(pending) == 3
+        assert tmp.exists() and tmp.stat().st_size == 300
+        assert mf_path.exists()
+
+    def test_reuses_matching_manifest(self, tmp_path: Path) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+
+        _, mf_path, manifest, _, _, _ = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+
+        tmp = part_path_for(output)
+        with open(tmp, "r+b") as f:
+            f.seek(0)
+            f.write(b"A" * 100)
+        import hashlib
+
+        sha = hashlib.sha256(b"A" * 100).hexdigest()
+        manifest["chunks"][0]["status"] = "done"
+        manifest["chunks"][0]["sha256"] = sha
+        mf_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+
+        _, _, manifest2, pending, completed, reused = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+        assert reused
+        assert completed == 100
+        assert len(pending) == 2
+
+    def test_force_clears_state(self, tmp_path: Path) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+        prepare_resume_state(output, source, 100, chunks, force=False, resume=True)
+        _, _, _, _, _, reused = prepare_resume_state(
+            output, source, 100, chunks, force=True, resume=True
+        )
+        assert not reused
+
+
+class TestMarkChunkDone:
+    def test_marks_chunk_and_persists(self, tmp_path: Path) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+        _, mf_path, manifest, _, _, _ = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+
+        lane = Lane(kind="direct", label="direct")
+        asyncio.run(
+            mark_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "deadbeef", lane)
+        )
+
+        reloaded = json.loads(mf_path.read_text())
+        assert reloaded["chunks"][0]["status"] == "done"
+        assert reloaded["chunks"][0]["sha256"] == "deadbeef"
+        assert reloaded["chunks"][0]["lane"] == "direct"
+
+
+class TestUploadManifest:
+    def test_path_includes_url_hash(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 10)
+        p1 = upload_manifest_path_for(f, "https://a.example/x")
+        p2 = upload_manifest_path_for(f, "https://b.example/x")
+        assert p1 != p2
+        assert p1.name.startswith("data.bin.upload-")
+
+    def test_make_and_compatible(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        manifest = make_upload_manifest(f, "https://a.example/x", 100, chunks)
+        assert manifest["operation"] == "upload"
+        assert manifest["size"] == 300
+        assert upload_manifest_is_compatible(manifest, f, "https://a.example/x")
+
+    def test_incompatible_when_target_differs(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        manifest = make_upload_manifest(f, "https://a.example/x", 100, chunks)
+        assert not upload_manifest_is_compatible(manifest, f, "https://other.example/x")
+
+
+class TestPrepareUploadResumeState:
+    def test_creates_fresh(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        mf_path, manifest, pending, completed, reused = prepare_upload_resume_state(
+            f, "https://a.example/x", 100, chunks, force=False, resume=True,
+        )
+        assert not reused
+        assert completed == 0
+        assert len(pending) == 3
+        assert mf_path.exists()
+
+    def test_mark_upload_chunk_done_persists(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        mf_path, manifest, _, _, _ = prepare_upload_resume_state(
+            f, "https://a.example/x", 100, chunks, force=False, resume=True,
+        )
+        lane = Lane(kind="helper", label="h1", helper_url="https://h1")
+        asyncio.run(
+            mark_upload_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "deadbeef", lane)
+        )
+        reloaded = json.loads(mf_path.read_text())
+        assert reloaded["chunks"][0]["status"] == "done"
+        assert reloaded["chunks"][0]["lane"] == "helper:https://h1"

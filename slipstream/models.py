@@ -1,0 +1,86 @@
+"""Core dataclasses describing a Slipstream transfer.
+
+These types intentionally contain only data and pure helpers. All behavior
+(fetching, probing, scheduling) lives in the `probes`, `engine`, and `planner`
+packages so that each transfer concern can be tested in isolation.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass
+class SourceInfo:
+    """Result of resolving a download source URL."""
+
+    final_url: str
+    size: int
+    supports_ranges: bool
+    etag: str | None = None
+    last_modified: str | None = None
+    cache_control: str | None = None
+
+
+@dataclass
+class DirectProbe:
+    """Measurement of the direct-path range fetch capability."""
+
+    ok: bool
+    probe_mbps: float = 0.0
+    first_byte_ms: float | None = None
+    score: float = 0.0
+    error: str | None = None
+
+
+@dataclass
+class HelperProbe:
+    """Measurement of a remote helper's capability for a given destination."""
+
+    url: str
+    ok: bool
+    health_rtt_ms: float | None = None
+    fetch_rtt_ms: float | None = None
+    origin_rtt_ms: float | None = None
+    origin_probe_mbps: float = 0.0
+    probe_mbps: float = 0.0
+    score: float = 0.0
+    error: str | None = None
+    region: str | None = None
+
+
+@dataclass
+class RangeChunk:
+    """A single contiguous byte range inside a transfer."""
+
+    index: int
+    start: int
+    end: int
+    attempts: int = 0
+
+    @property
+    def size(self) -> int:
+        return self.end - self.start + 1
+
+
+@dataclass
+class Lane:
+    """A candidate transport for moving one or more chunks."""
+
+    kind: str
+    label: str
+    helper_url: str | None = None
+    probe_mbps: float = 0.0
+    score: float = 0.0
+    region: str | None = None
+    chunks_done: int = 0
+    bytes_done: int = 0
+    errors: int = 0
+    elapsed_s: float = 0.0
+    cache_hits: int = 0
+
+    @property
+    def id(self) -> str:
+        if self.kind == "direct":
+            return "direct"
+        return f"helper:{self.helper_url or self.label}"

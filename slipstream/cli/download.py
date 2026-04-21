@@ -1,0 +1,100 @@
+"""Argparse entrypoint for the ``slipstream`` download CLI."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
+from ..engine.download import download
+from ..manifests.download import part_path_for
+from ..utils import parse_size, safe_filename
+from .upload import upload_cli_main
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="slipstream",
+        description="Download a file through adaptive direct/helper ranged fetch lanes.",
+    )
+    p.add_argument("url", help="source URL to download")
+    p.add_argument("-o", "--output", help="output path (default: filename from URL)")
+    p.add_argument(
+        "-c", "--coordinator",
+        default=os.environ.get("SLIPSTREAM_COORDINATOR", DEFAULT_COORDINATOR),
+        help="coordinator base URL (env: SLIPSTREAM_COORDINATOR)",
+    )
+    p.add_argument(
+        "-s", "--secret",
+        default=os.environ.get("SLIPSTREAM_SECRET", ""),
+        help="shared secret for helper auth (env: SLIPSTREAM_SECRET)",
+    )
+    p.add_argument("-f", "--force", action="store_true", help="overwrite output if it already exists")
+    p.add_argument(
+        "--mode", choices=("auto", "direct", "hybrid", "helpers"), default="auto",
+        help="lane selection mode (default: auto)",
+    )
+    p.add_argument("--no-resume", action="store_true", help="ignore any existing .part manifest and restart the partial download")
+    p.add_argument(
+        "--max-helpers", type=int, default=0,
+        help="maximum helpers to select after probing (default: all usable helpers)",
+    )
+    p.add_argument(
+        "--chunk-size", type=parse_size, default=None,
+        help="fixed range chunk size, e.g. 32m or 64m (default: auto)",
+    )
+    p.add_argument(
+        "--probe-bytes", type=parse_size, default=DEFAULT_PROBE_BYTES,
+        help="bytes to fetch through each helper when scoring it (default: 256k)",
+    )
+    p.add_argument("--no-helper-probe", action="store_true", help="skip destination probing and use coordinator order")
+    p.add_argument("--probe-helpers", action="store_true", help="force destination probing even when all helpers will be used")
+    p.add_argument(
+        "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
+        help=f"max attempts for a chunk across helpers before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
+    )
+    return p
+
+
+def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "upload":
+        upload_cli_main(sys.argv[2:])
+        return
+
+    args = build_parser().parse_args()
+    _validate(args)
+
+    output = Path(args.output) if args.output else Path(safe_filename(args.url))
+    try:
+        rc = asyncio.run(
+            download(
+                args.url, output, args.coordinator, args.secret, args.force, args.mode,
+                not args.no_resume, args.max_helpers, args.chunk_size, args.probe_bytes,
+                args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
+            )
+        )
+    except KeyboardInterrupt:
+        print("\ninterrupted", file=sys.stderr)
+        print(f"partial state kept for resume: {part_path_for(output)}", file=sys.stderr)
+        sys.exit(130)
+    sys.exit(rc)
+
+
+def _validate(args: argparse.Namespace) -> None:
+    if args.max_helpers < 0:
+        print("error: --max-helpers must be >= 0", file=sys.stderr)
+        sys.exit(2)
+    if args.chunk_attempts < 1:
+        print("error: --chunk-attempts must be >= 1", file=sys.stderr)
+        sys.exit(2)
+    parsed = urlparse(args.url)
+    if parsed.scheme not in ("http", "https"):
+        print(f"error: unsupported URL scheme {parsed.scheme!r}", file=sys.stderr)
+        sys.exit(2)
+    if not parsed.hostname:
+        print("error: URL has no host", file=sys.stderr)
+        sys.exit(2)

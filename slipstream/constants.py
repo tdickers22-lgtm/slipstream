@@ -1,0 +1,29 @@
+"""Tunable constants used across the Slipstream client and engine."""
+
+from __future__ import annotations
+
+import httpx
+
+KIB = 1024
+MIB = 1024 * KIB
+GIB = 1024 * MIB
+
+DEFAULT_PROBE_BYTES = 256 * KIB
+MAX_UPLOAD_PROBE_BYTES = 4 * MIB
+
+MIN_AUTO_CHUNK = 32 * MIB
+MAX_AUTO_CHUNK = 128 * MIB
+TARGET_CHUNKS_PER_HELPER = 2
+
+STREAM_CHUNK_SIZE = 64 * KIB
+SMALL_FILE_THRESHOLD = 16 * MIB
+
+DIRECT_BYPASS_FACTOR = 1.15
+SLOW_HELPER_KEEP_FACTOR = 0.35
+
+MANIFEST_VERSION = 1
+
+FETCH_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
+
+DEFAULT_CHUNK_ATTEMPTS = 5
+DEFAULT_COORDINATOR = "http://localhost:8000"

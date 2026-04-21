@@ -17,3 +17,7 @@ bench/out/
 *.iso
 *.tar.gz
 *.tar.xz
+tests/__pycache__/
+.pytest_cache/
+.coverage
+htmlcov/

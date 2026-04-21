@@ -1,0 +1,465 @@
+"""Download engine: fetches ranges across lanes, writing into a .part file."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import sys
+import time
+from pathlib import Path
+
+import httpx
+from tqdm import tqdm
+
+from ..chunking import build_chunks, choose_chunk_size
+from ..constants import FETCH_TIMEOUT, STREAM_CHUNK_SIZE
+from ..errors import DownloadError
+from ..manifests.download import (
+    make_manifest,
+    manifest_path_for,
+    mark_chunk_done,
+    part_path_for,
+    prepare_resume_state,
+)
+from ..models import HelperProbe, Lane, RangeChunk, SourceInfo
+from ..probes.direct import probe_direct
+from ..probes.helpers import select_helpers
+from ..probes.source import resolve_source
+from ..scoring import choose_lanes
+
+
+async def fetch_range_once(
+    client: httpx.AsyncClient,
+    lane: Lane,
+    source_url: str,
+    start: int,
+    end: int,
+    fd: int,
+    secret: str,
+    progress: tqdm,
+) -> tuple[str, bool]:
+    """Fetch one byte range through ``lane``, writing at the correct offset.
+
+    Returns ``(sha256_hex, cache_hit)``. Progress is rolled back on failure so
+    a retry does not double-count bytes.
+    """
+    expected = end - start + 1
+    request_url, params, headers, require_partial = _lane_request(lane, source_url, start, end, secret)
+
+    received = 0
+    pos = start
+    hasher = hashlib.sha256()
+    cache_hit = False
+    try:
+        async with client.stream(
+            "GET", request_url, params=params, headers=headers, timeout=FETCH_TIMEOUT
+        ) as r:
+            r.raise_for_status()
+            if require_partial and r.status_code != 206:
+                raise DownloadError(f"direct range returned HTTP {r.status_code}")
+            cache_hit = r.headers.get("x-slipstream-cache", "").upper() == "HIT"
+            async for data in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                if received + len(data) > expected:
+                    raise DownloadError(
+                        f"long read from {lane.label}: got more than {expected} bytes"
+                    )
+                os.pwrite(fd, data, pos)
+                hasher.update(data)
+                pos += len(data)
+                received += len(data)
+                progress.update(len(data))
+
+        if received != expected:
+            raise DownloadError(
+                f"short read from {lane.label}: got {received} of {expected} bytes"
+            )
+    except (httpx.HTTPError, DownloadError, OSError):
+        if received:
+            progress.update(-received)
+        raise
+    return hasher.hexdigest(), cache_hit
+
+
+def _lane_request(
+    lane: Lane, source_url: str, start: int, end: int, secret: str
+) -> tuple[str, dict | None, dict, bool]:
+    """Resolve a range request to (url, params, headers, require_206)."""
+    if lane.kind == "helper":
+        if not lane.helper_url:
+            raise DownloadError("helper lane has no helper URL")
+        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        return (
+            f"{lane.helper_url.rstrip('/')}/fetch",
+            {"url": source_url, "start": start, "end": end},
+            headers,
+            False,
+        )
+    headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+    return source_url, None, headers, True
+
+
+async def _worker(
+    client: httpx.AsyncClient,
+    lane: Lane,
+    source_url: str,
+    fd: int,
+    secret: str,
+    progress: tqdm,
+    queue: asyncio.Queue[RangeChunk],
+    stop_event: asyncio.Event,
+    warnings: list[str],
+    fatal_errors: list[str],
+    max_chunk_attempts: int,
+    manifest: dict,
+    manifest_path: Path,
+    manifest_lock: asyncio.Lock,
+) -> None:
+    consecutive_failures = 0
+
+    while not stop_event.is_set():
+        try:
+            chunk = await asyncio.wait_for(queue.get(), timeout=0.2)
+        except asyncio.TimeoutError:
+            continue
+
+        try:
+            chunk.attempts += 1
+            t0 = time.perf_counter()
+            sha256, cache_hit = await fetch_range_once(
+                client, lane, source_url, chunk.start, chunk.end, fd, secret, progress
+            )
+            elapsed = time.perf_counter() - t0
+            lane.chunks_done += 1
+            lane.bytes_done += chunk.size
+            lane.elapsed_s += elapsed
+            if cache_hit:
+                lane.cache_hits += 1
+            await mark_chunk_done(manifest, manifest_path, manifest_lock, chunk, sha256, lane)
+            consecutive_failures = 0
+        except (httpx.HTTPError, DownloadError, OSError) as e:
+            lane.errors += 1
+            consecutive_failures += 1
+            if chunk.attempts >= max_chunk_attempts:
+                fatal_errors.append(
+                    f"chunk {chunk.index} [{chunk.start}-{chunk.end}] failed "
+                    f"after {chunk.attempts} attempts; last lane {lane.label}: {e}"
+                )
+                stop_event.set()
+            else:
+                warnings.append(
+                    f"{lane.label} failed chunk {chunk.index} attempt "
+                    f"{chunk.attempts}: {e}"
+                )
+                await asyncio.sleep(min(2.0, 0.25 * (2 ** min(chunk.attempts, 3))))
+                await queue.put(chunk)
+
+            if consecutive_failures >= 2:
+                warnings.append(f"{lane.label} removed after repeated failures")
+                return
+        finally:
+            queue.task_done()
+
+
+async def run_chunk_queue(
+    client: httpx.AsyncClient,
+    lanes: list[Lane],
+    source_url: str,
+    fd: int,
+    secret: str,
+    progress: tqdm,
+    chunks: list[RangeChunk],
+    max_chunk_attempts: int,
+    manifest: dict,
+    manifest_path: Path,
+) -> tuple[list[str], list[str]]:
+    """Run a work-stealing chunk queue across all ``lanes`` until drain or stop."""
+    queue: asyncio.Queue[RangeChunk] = asyncio.Queue()
+    for chunk in chunks:
+        queue.put_nowait(chunk)
+
+    stop_event = asyncio.Event()
+    warnings: list[str] = []
+    fatal_errors: list[str] = []
+    manifest_lock = asyncio.Lock()
+    tasks = [
+        asyncio.create_task(
+            _worker(
+                client, lane, source_url, fd, secret, progress, queue, stop_event,
+                warnings, fatal_errors, max_chunk_attempts, manifest, manifest_path,
+                manifest_lock,
+            )
+        )
+        for lane in lanes
+    ]
+    join_task = asyncio.create_task(queue.join())
+
+    try:
+        while not join_task.done():
+            if stop_event.is_set():
+                break
+            if all(task.done() for task in tasks):
+                fatal_errors.append("all lanes stopped before the queue drained")
+                stop_event.set()
+                break
+            await asyncio.sleep(0.1)
+
+        if not stop_event.is_set():
+            await join_task
+    finally:
+        stop_event.set()
+        if not join_task.done():
+            join_task.cancel()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    return fatal_errors, warnings
+
+
+async def download_direct_whole(
+    client: httpx.AsyncClient, source: SourceInfo, output: Path, force: bool
+) -> int:
+    """Fallback: single streaming GET for sources that do not support ranges."""
+    tmp = part_path_for(output)
+    if force:
+        tmp.unlink(missing_ok=True)
+        manifest_path_for(output).unlink(missing_ok=True)
+
+    received = 0
+    try:
+        with open(tmp, "wb") as f, tqdm(
+            total=source.size, unit="B", unit_scale=True, unit_divisor=1024
+        ) as progress:
+            async with client.stream(
+                "GET",
+                source.final_url,
+                headers={"Accept-Encoding": "identity"},
+                timeout=FETCH_TIMEOUT,
+            ) as r:
+                r.raise_for_status()
+                if "content-length" in r.headers:
+                    try:
+                        response_size = int(r.headers["content-length"])
+                    except ValueError:
+                        response_size = source.size
+                    if response_size != source.size:
+                        raise DownloadError(
+                            f"direct response size changed: expected {source.size}, "
+                            f"got {response_size}"
+                        )
+                async for data in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                    f.write(data)
+                    received += len(data)
+                    progress.update(len(data))
+        if received != source.size:
+            raise DownloadError(f"short direct download: got {received} of {source.size} bytes")
+    except (httpx.HTTPError, DownloadError, OSError) as e:
+        print(f"\nerror: direct download failed: {e}", file=sys.stderr)
+        tmp.unlink(missing_ok=True)
+        return 1
+
+    tmp.replace(output)
+    print(f"done: {output} ({source.size} bytes, direct)")
+    return 0
+
+
+async def _fetch_helpers_from_coordinator(
+    client: httpx.AsyncClient, coordinator: str, destination: str
+) -> list[str]:
+    r = await client.get(
+        f"{coordinator.rstrip('/')}/helpers", params={"destination": destination}
+    )
+    r.raise_for_status()
+    helpers = r.json().get("helpers", [])
+    if not isinstance(helpers, list):
+        raise ValueError("coordinator response did not include a helper list")
+    return helpers
+
+
+async def download(
+    url: str,
+    output: Path,
+    coordinator: str,
+    secret: str,
+    force: bool,
+    mode: str,
+    resume: bool,
+    max_helpers: int,
+    chunk_size: int | None,
+    probe_bytes: int,
+    skip_probe: bool,
+    force_probe: bool,
+    max_chunk_attempts: int,
+) -> int:
+    """Top-level download entrypoint. Returns a process exit code."""
+    if output.exists() and not force:
+        print(f"error: {output} already exists; pass --force to overwrite", file=sys.stderr)
+        return 2
+
+    limits = httpx.Limits(max_connections=200, max_keepalive_connections=100)
+    async with httpx.AsyncClient(limits=limits, follow_redirects=True, timeout=30.0) as probe:
+        try:
+            source = await resolve_source(probe, url)
+        except DownloadError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+
+        if not source.supports_ranges:
+            if mode == "helpers":
+                print("error: helpers mode requires a range-supporting source", file=sys.stderr)
+                return 2
+            print(f"downloading {source.size / 1e6:.1f} MB via direct path")
+            return await download_direct_whole(probe, source, output, force)
+
+        direct_probe = None
+        if mode != "helpers":
+            direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
+            if direct_probe.ok:
+                extra = (
+                    f"; {direct_probe.first_byte_ms:.0f} ms first byte"
+                    if direct_probe.first_byte_ms is not None
+                    else ""
+                )
+                print(f"direct lane: {direct_probe.probe_mbps:.1f} Mbps probe{extra}")
+            else:
+                print(
+                    f"warning: direct range probe failed: {direct_probe.error}",
+                    file=sys.stderr,
+                )
+
+        selected: list[HelperProbe] = []
+        if mode != "direct":
+            try:
+                helpers = await _fetch_helpers_from_coordinator(
+                    probe, coordinator, source.final_url
+                )
+            except (httpx.HTTPError, ValueError) as e:
+                if mode == "helpers":
+                    print(f"error: coordinator query failed: {e}", file=sys.stderr)
+                    return 2
+                print(
+                    f"warning: coordinator unavailable; using direct only: {e}",
+                    file=sys.stderr,
+                )
+                helpers = []
+
+            if helpers:
+                selected = await select_helpers(
+                    probe, helpers, source.final_url, source.size, secret,
+                    max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
+                )
+            elif mode == "helpers":
+                print("error: coordinator returned no helpers", file=sys.stderr)
+                return 2
+
+        lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, selected)
+        if not lanes:
+            print("error: no usable download lane", file=sys.stderr)
+            return 2
+
+        fastest_probe = max((lane.probe_mbps for lane in lanes), default=0.0)
+        actual_chunk_size = choose_chunk_size(source.size, len(lanes), chunk_size, fastest_probe)
+        chunks = build_chunks(source.size, actual_chunk_size)
+        tmp, manifest_path, manifest, pending_chunks, completed_bytes, resumed = prepare_resume_state(
+            output, source, actual_chunk_size, chunks, force, resume,
+        )
+        if not pending_chunks:
+            tmp.replace(output)
+            manifest_path.unlink(missing_ok=True)
+            print(f"done: {output} ({source.size} bytes, resumed from complete manifest)")
+            return 0
+
+        _print_plan(source, actual_chunk_size, lanes, lane_reason, pending_chunks, manifest)
+        if resumed and completed_bytes:
+            print(
+                f"resuming verified partial download: "
+                f"{completed_bytes / 1e6:.1f} MB already done"
+            )
+
+        return await _run_transfer(
+            probe, tmp, manifest_path, manifest, lanes, source, secret,
+            pending_chunks, completed_bytes, max_chunk_attempts, output,
+        )
+
+
+def _print_plan(
+    source: SourceInfo,
+    chunk_size: int,
+    lanes: list[Lane],
+    lane_reason: str,
+    pending: list[RangeChunk],
+    manifest: dict,
+) -> None:
+    mb = source.size / 1e6
+    chunk_mb = chunk_size / 1e6
+    lane_labels = ", ".join(lane.label for lane in lanes)
+    total = len(manifest["chunks"])
+    plural = "s" if total != 1 else ""
+    print(
+        f"downloading {mb:.1f} MB via {lane_labels} ({lane_reason}) "
+        f"using {len(pending)} pending / {total} total chunk{plural} "
+        f"of up to {chunk_mb:.1f} MB"
+    )
+
+
+async def _run_transfer(
+    client: httpx.AsyncClient,
+    tmp: Path,
+    manifest_path: Path,
+    manifest: dict,
+    lanes: list[Lane],
+    source: SourceInfo,
+    secret: str,
+    pending_chunks: list[RangeChunk],
+    completed_bytes: int,
+    max_chunk_attempts: int,
+    output: Path,
+) -> int:
+    fd = os.open(tmp, os.O_WRONLY)
+    try:
+        with tqdm(
+            total=source.size, initial=completed_bytes,
+            unit="B", unit_scale=True, unit_divisor=1024,
+        ) as progress:
+            fatal_errors, warnings = await run_chunk_queue(
+                client, lanes, source.final_url, fd, secret, progress,
+                pending_chunks, max_chunk_attempts, manifest, manifest_path,
+            )
+            if fatal_errors:
+                print("\nerror: download did not complete", file=sys.stderr)
+                for err in fatal_errors[-8:]:
+                    print(f"  - {err}", file=sys.stderr)
+                os.close(fd)
+                print(f"partial state kept for resume: {tmp}", file=sys.stderr)
+                return 1
+            if warnings:
+                print(f"completed with {len(warnings)} recovered lane error(s)")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    tmp.replace(output)
+    manifest_path.unlink(missing_ok=True)
+    for lane in lanes:
+        if lane.bytes_done:
+            mbps = lane.bytes_done * 8 / lane.elapsed_s / 1e6 if lane.elapsed_s > 0 else 0.0
+            cache_note = f", {lane.cache_hits} cache hit(s)" if lane.cache_hits else ""
+            print(
+                f"lane {lane.label}: {lane.chunks_done} chunk(s), "
+                f"{lane.bytes_done / 1e6:.1f} MB, {mbps:.1f} Mbps{cache_note}"
+            )
+    print(f"done: {output} ({source.size} bytes)")
+    return 0
+
+
+# Re-export helpers frequently used by tests.
+__all__ = [
+    "download",
+    "download_direct_whole",
+    "fetch_range_once",
+    "make_manifest",
+    "run_chunk_queue",
+]
