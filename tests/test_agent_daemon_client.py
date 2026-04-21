@@ -28,12 +28,12 @@ def client() -> DaemonClient:
 
     def _get(url: str, **kwargs):
         path = url.replace("http://daemon", "")
-        # TestClient response has a close method and same .json/.status_code as httpx.
-        return test_client.get(path, timeout=kwargs.get("timeout"))
+        # Do not pass ``timeout=`` to Starlette's TestClient — deprecated (Starlette #1108).
+        return test_client.get(path)
 
     def _post(url: str, **kwargs):
         path = url.replace("http://daemon", "")
-        return test_client.post(path, json=kwargs.get("json"), timeout=kwargs.get("timeout"))
+        return test_client.post(path, json=kwargs.get("json"))
 
     with patch("slipstream.agent.daemon_client.httpx.get", side_effect=_get), \
          patch("slipstream.agent.daemon_client.httpx.post", side_effect=_post):
