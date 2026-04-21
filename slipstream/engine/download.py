@@ -351,6 +351,182 @@ async def _fetch_helpers_from_coordinator(
     return helpers
 
 
+async def _download_ranged(
+    probe: httpx.AsyncClient,
+    url: str,
+    output: Path,
+    coordinator: str,
+    secret: str,
+    force: bool,
+    mode: str,
+    resume: bool,
+    max_helpers: int,
+    chunk_size: int | None,
+    probe_bytes: int,
+    skip_probe: bool,
+    force_probe: bool,
+    max_chunk_attempts: int,
+    *,
+    use_planner: bool,
+    peer_registry: PeerRegistry | None,
+) -> int:
+    """Inner body for range-capable downloads (shared by :func:`download`)."""
+    try:
+        source = await resolve_source(probe, url)
+    except DownloadError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    if not source.supports_ranges:
+        if mode == "helpers":
+            print("error: helpers mode requires a range-supporting source", file=sys.stderr)
+            return 2
+        print(f"downloading {source.size / 1e6:.1f} MB via direct path")
+        return await download_direct_whole(probe, source, output, force)
+
+    direct_probe = None
+    # Phase 2.7: the direct probe only exists to score direct against
+    # helpers. In --mode direct we aren't considering helpers at all, so
+    # the probe is ~1-2s of pure overhead on high-RTT links. Skip it.
+    if mode not in {"helpers", "direct"}:
+        direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
+        if direct_probe.ok:
+            extra = (
+                f"; {direct_probe.first_byte_ms:.0f} ms first byte"
+                if direct_probe.first_byte_ms is not None
+                else ""
+            )
+            print(f"direct lane: {direct_probe.probe_mbps:.1f} Mbps probe{extra}")
+        else:
+            print(
+                f"warning: direct range probe failed: {direct_probe.error}",
+                file=sys.stderr,
+            )
+
+    selected: list[HelperProbe] = []
+    peer_probes: list[HelperProbe] = []
+    registry = peer_registry if peer_registry is not None else PeerRegistry.from_defaults()
+    # Phase 2.4: share one priors store between the skip heuristic and the
+    # planner so the "is this helper worth probing?" check benefits from
+    # the same post-transfer history the planner uses.
+    priors = default_priors()
+
+    if mode != "direct":
+        helpers: list[str] = []
+        skip_reason = _auto_skip_helpers_reason(
+            mode, source.size, direct_probe, priors=priors, destination_url=source.final_url
+        )
+        if skip_reason:
+            print(f"skipping helper discovery: {skip_reason}")
+        else:
+            try:
+                helpers = await _fetch_helpers_from_coordinator(
+                    probe, coordinator, source.final_url
+                )
+            except (httpx.HTTPError, ValueError) as e:
+                msg = f"coordinator unavailable ({e})"
+                helpers = []
+                if mode == "helpers" and not registry:
+                    print(f"error: {msg} and no peers configured", file=sys.stderr)
+                    return 2
+                print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
+
+        if helpers:
+            selected = await select_helpers(
+                probe, helpers, source.final_url, source.size, secret,
+                max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
+            )
+        elif mode == "helpers" and not registry and not skip_reason:
+            print("error: coordinator returned no helpers", file=sys.stderr)
+            return 2
+
+        if registry:
+            peer_probes = await _probe_peers(
+                probe, registry, source.final_url, source.size, probe_bytes
+            )
+
+    transfer_id = new_transfer_id()
+    planning_result: PlanningResult | None = None
+
+    get_emitter().emit(
+        Event(
+            kind=EventKind.TRANSFER_STARTED,
+            transfer_id=transfer_id,
+            payload={
+                "url": source.final_url,
+                "size": source.size,
+                "mode": mode,
+                "planner": use_planner,
+            },
+        )
+    )
+
+    if use_planner:
+        intent = TransferIntent(
+            direction=Direction.DOWNLOAD,
+            source_url=source.final_url,
+            target=output,
+            size_hint=source.size,
+            mode=mode,
+            max_helpers=max_helpers,
+            chunk_size=chunk_size,
+        )
+        planning_result = planner_plan(
+            intent=intent,
+            direct_probe=direct_probe,
+            helper_probes=selected,
+            peer_probes=peer_probes,
+            device=build_device_context(),
+            priors=priors,
+        )
+        lanes = plan_to_engine_lanes(planning_result.chosen.plan)
+        lane_reason = f"planner: {planning_result.chosen.plan.rationale}"
+        emit_plan_selected(transfer_id, planning_result)
+        print(f"planner horizon: {planning_result.horizon}")
+        print(
+            f"planner steady-state estimate: "
+            f"{planning_result.chosen.expected_seconds:.1f}s "
+            f"transfer + finalize (excludes setup probes already paid) "
+            f"- plan: {planning_result.chosen.plan.rationale}"
+        )
+    else:
+        relays = [*selected, *peer_probes]
+        lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, relays)
+        if peer_probes:
+            lane_reason += f" (+{len(peer_probes)} peer)"
+
+    if not lanes:
+        print("error: no usable download lane", file=sys.stderr)
+        return 2
+
+    fastest_probe = max((lane.probe_mbps for lane in lanes), default=0.0)
+    actual_chunk_size = choose_chunk_size(source.size, len(lanes), chunk_size, fastest_probe)
+    chunks = build_chunks(source.size, actual_chunk_size)
+    tmp, manifest_path, manifest, pending_chunks, completed_bytes, resumed = prepare_resume_state(
+        output, source, actual_chunk_size, chunks, force, resume,
+    )
+    if not pending_chunks:
+        tmp.replace(output)
+        manifest_path.unlink(missing_ok=True)
+        print(f"done: {output} ({source.size} bytes, resumed from complete manifest)")
+        return 0
+
+    _print_plan(source, actual_chunk_size, lanes, lane_reason, pending_chunks, manifest)
+    if resumed and completed_bytes:
+        print(
+            f"resuming verified partial download: "
+            f"{completed_bytes / 1e6:.1f} MB already done"
+        )
+
+    return await _run_transfer(
+        probe, tmp, manifest_path, manifest, lanes, source, secret,
+        pending_chunks, completed_bytes, max_chunk_attempts, output,
+        transfer_id=transfer_id,
+        planning_result=planning_result,
+        priors=priors,
+    )
+
+
 async def download(
     url: str,
     output: Path,
@@ -368,6 +544,7 @@ async def download(
     *,
     use_planner: bool = False,
     peer_registry: PeerRegistry | None = None,
+    http_client: httpx.AsyncClient | None = None,
 ) -> int:
     """Top-level download entrypoint. Returns a process exit code.
 
@@ -377,166 +554,53 @@ async def download(
 
     ``peer_registry`` defaults to :meth:`PeerRegistry.from_defaults`, which
     merges env (``SLIPSTREAM_PEERS``) and config (``~/.slipstream/peers.json``).
+
+    ``http_client`` is optional and exists for deterministic integration tests.
+    When provided, it must be configured (e.g. ``httpx.ASGITransport``); the
+    caller owns the client lifecycle — :func:`download` does not close it.
     """
     if output.exists() and not force:
         print(f"error: {output} already exists; pass --force to overwrite", file=sys.stderr)
         return 2
 
     limits = httpx.Limits(max_connections=200, max_keepalive_connections=100)
+    if http_client is not None:
+        return await _download_ranged(
+            http_client,
+            url,
+            output,
+            coordinator,
+            secret,
+            force,
+            mode,
+            resume,
+            max_helpers,
+            chunk_size,
+            probe_bytes,
+            skip_probe,
+            force_probe,
+            max_chunk_attempts,
+            use_planner=use_planner,
+            peer_registry=peer_registry,
+        )
     async with httpx.AsyncClient(limits=limits, follow_redirects=True, timeout=30.0) as probe:
-        try:
-            source = await resolve_source(probe, url)
-        except DownloadError as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-
-        if not source.supports_ranges:
-            if mode == "helpers":
-                print("error: helpers mode requires a range-supporting source", file=sys.stderr)
-                return 2
-            print(f"downloading {source.size / 1e6:.1f} MB via direct path")
-            return await download_direct_whole(probe, source, output, force)
-
-        direct_probe = None
-        # Phase 2.7: the direct probe only exists to score direct against
-        # helpers. In --mode direct we aren't considering helpers at all, so
-        # the probe is ~1-2s of pure overhead on high-RTT links. Skip it.
-        if mode not in {"helpers", "direct"}:
-            direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
-            if direct_probe.ok:
-                extra = (
-                    f"; {direct_probe.first_byte_ms:.0f} ms first byte"
-                    if direct_probe.first_byte_ms is not None
-                    else ""
-                )
-                print(f"direct lane: {direct_probe.probe_mbps:.1f} Mbps probe{extra}")
-            else:
-                print(
-                    f"warning: direct range probe failed: {direct_probe.error}",
-                    file=sys.stderr,
-                )
-
-        selected: list[HelperProbe] = []
-        peer_probes: list[HelperProbe] = []
-        registry = peer_registry if peer_registry is not None else PeerRegistry.from_defaults()
-        # Phase 2.4: share one priors store between the skip heuristic and the
-        # planner so the "is this helper worth probing?" check benefits from
-        # the same post-transfer history the planner uses.
-        priors = default_priors()
-
-        if mode != "direct":
-            helpers: list[str] = []
-            skip_reason = _auto_skip_helpers_reason(
-                mode, source.size, direct_probe, priors=priors, destination_url=source.final_url
-            )
-            if skip_reason:
-                print(f"skipping helper discovery: {skip_reason}")
-            else:
-                try:
-                    helpers = await _fetch_helpers_from_coordinator(
-                        probe, coordinator, source.final_url
-                    )
-                except (httpx.HTTPError, ValueError) as e:
-                    msg = f"coordinator unavailable ({e})"
-                    helpers = []
-                    if mode == "helpers" and not registry:
-                        print(f"error: {msg} and no peers configured", file=sys.stderr)
-                        return 2
-                    print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
-
-            if helpers:
-                selected = await select_helpers(
-                    probe, helpers, source.final_url, source.size, secret,
-                    max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
-                )
-            elif mode == "helpers" and not registry and not skip_reason:
-                print("error: coordinator returned no helpers", file=sys.stderr)
-                return 2
-
-            if registry:
-                peer_probes = await _probe_peers(
-                    probe, registry, source.final_url, source.size, probe_bytes
-                )
-
-        transfer_id = new_transfer_id()
-        planning_result: PlanningResult | None = None
-
-        get_emitter().emit(
-            Event(
-                kind=EventKind.TRANSFER_STARTED,
-                transfer_id=transfer_id,
-                payload={
-                    "url": source.final_url,
-                    "size": source.size,
-                    "mode": mode,
-                    "planner": use_planner,
-                },
-            )
-        )
-
-        if use_planner:
-            intent = TransferIntent(
-                direction=Direction.DOWNLOAD,
-                source_url=source.final_url,
-                target=output,
-                size_hint=source.size,
-                mode=mode,
-                max_helpers=max_helpers,
-                chunk_size=chunk_size,
-            )
-            planning_result = planner_plan(
-                intent=intent,
-                direct_probe=direct_probe,
-                helper_probes=selected,
-                peer_probes=peer_probes,
-                device=build_device_context(),
-                priors=priors,
-            )
-            lanes = plan_to_engine_lanes(planning_result.chosen.plan)
-            lane_reason = f"planner: {planning_result.chosen.plan.rationale}"
-            emit_plan_selected(transfer_id, planning_result)
-            print(f"planner horizon: {planning_result.horizon}")
-            print(
-                f"planner steady-state estimate: "
-                f"{planning_result.chosen.expected_seconds:.1f}s "
-                f"transfer + finalize (excludes setup probes already paid) "
-                f"- plan: {planning_result.chosen.plan.rationale}"
-            )
-        else:
-            relays = [*selected, *peer_probes]
-            lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, relays)
-            if peer_probes:
-                lane_reason += f" (+{len(peer_probes)} peer)"
-
-        if not lanes:
-            print("error: no usable download lane", file=sys.stderr)
-            return 2
-
-        fastest_probe = max((lane.probe_mbps for lane in lanes), default=0.0)
-        actual_chunk_size = choose_chunk_size(source.size, len(lanes), chunk_size, fastest_probe)
-        chunks = build_chunks(source.size, actual_chunk_size)
-        tmp, manifest_path, manifest, pending_chunks, completed_bytes, resumed = prepare_resume_state(
-            output, source, actual_chunk_size, chunks, force, resume,
-        )
-        if not pending_chunks:
-            tmp.replace(output)
-            manifest_path.unlink(missing_ok=True)
-            print(f"done: {output} ({source.size} bytes, resumed from complete manifest)")
-            return 0
-
-        _print_plan(source, actual_chunk_size, lanes, lane_reason, pending_chunks, manifest)
-        if resumed and completed_bytes:
-            print(
-                f"resuming verified partial download: "
-                f"{completed_bytes / 1e6:.1f} MB already done"
-            )
-
-        return await _run_transfer(
-            probe, tmp, manifest_path, manifest, lanes, source, secret,
-            pending_chunks, completed_bytes, max_chunk_attempts, output,
-            transfer_id=transfer_id,
-            planning_result=planning_result,
-            priors=priors,
+        return await _download_ranged(
+            probe,
+            url,
+            output,
+            coordinator,
+            secret,
+            force,
+            mode,
+            resume,
+            max_helpers,
+            chunk_size,
+            probe_bytes,
+            skip_probe,
+            force_probe,
+            max_chunk_attempts,
+            use_planner=use_planner,
+            peer_registry=peer_registry,
         )
 
 
