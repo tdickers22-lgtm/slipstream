@@ -1,0 +1,199 @@
+"""macOS menubar app for Slipstream.
+
+Design:
+* The daemon is the source of truth. The agent only polls it. If the
+  daemon is offline, the agent shows "(off)" and prompts-but-doesn't
+  crash.
+* Menu is split into static actions (top) and a dynamic submenu of
+  recent transfers (bottom). The submenu is cleared and rebuilt on
+  each poll cycle; individual MenuItem clicks route to ``_on_click_job``.
+* Finished transfers reveal in Finder on click. Active transfers show
+  status only (pause/resume is deferred work).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+try:
+    import rumps
+except ImportError:  # pragma: no cover - import-time guard only
+    rumps = None  # type: ignore[assignment]
+
+from .config import AgentConfig
+from .daemon_client import DaemonClient, DaemonUnreachable
+
+
+RECENT_TRANSFERS_LIMIT = 10
+
+
+def _format_job(job: dict[str, Any]) -> str:
+    """One-line label for a transfer, used as the MenuItem title."""
+    status = job.get("status", "?")
+    output = job.get("output") or job.get("url") or "?"
+    name = Path(output).name or output
+    if status == "running":
+        return f"↓ {name}"
+    if status == "done":
+        return f"✓ {name}"
+    if status == "failed":
+        return f"✗ {name}"
+    return f"? {name} ({status})"
+
+
+def _read_clipboard() -> str:
+    """Read clipboard content as a URL candidate. Empty on any failure."""
+    try:
+        r = subprocess.run(
+            ["pbpaste"], capture_output=True, text=True, check=True, timeout=5
+        )
+        return r.stdout.strip()
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return ""
+
+
+def _reveal_in_finder(path: str) -> None:
+    if Path(path).exists():
+        subprocess.Popen(["open", "-R", path])
+
+
+if rumps is not None:  # Only define the rumps.App subclass when importable.
+
+    class SlipstreamAgentApp(rumps.App):  # type: ignore[misc,no-any-unimported]
+        """Menubar app.
+
+        Subclasses :class:`rumps.App`. The poll cycle is driven by the
+        ``@rumps.timer`` decorator on :meth:`_refresh`.
+        """
+
+        def __init__(self) -> None:
+            super().__init__(name="Slipstream", title="🚀", quit_button="Quit")
+            self.config = AgentConfig.load()
+            self.client = DaemonClient(self.config.daemon_url)
+            self._transfers_menu = rumps.MenuItem("Recent transfers")
+            self.menu = [
+                rumps.MenuItem("New download...", callback=self.on_new_download),
+                rumps.MenuItem("Paste URL from clipboard", callback=self.on_paste_url),
+                None,
+                self._transfers_menu,
+                None,
+                rumps.MenuItem("Open priors file", callback=self.on_open_priors),
+                rumps.MenuItem("Daemon API docs", callback=self.on_open_daemon),
+                rumps.MenuItem("Toggle planner", callback=self.on_toggle_planner),
+            ]
+            self._refresh()
+
+        # ---- periodic poll ------------------------------------------------
+
+        @rumps.timer(2.0)
+        def _tick(self, _sender: Any) -> None:  # noqa: D401
+            self._refresh()
+
+        def _refresh(self) -> None:
+            try:
+                jobs = self.client.list_downloads()
+            except DaemonUnreachable:
+                self.title = "🚀 (off)"
+                self._rebuild_transfers([])
+                self._transfers_menu.add(
+                    rumps.MenuItem("daemon not reachable")
+                )
+                return
+
+            active = [j for j in jobs if j.get("status") == "running"]
+            self.title = f"🚀 {len(active)}" if active else "🚀"
+            self._rebuild_transfers(jobs[-RECENT_TRANSFERS_LIMIT:])
+
+        def _rebuild_transfers(self, jobs: list[dict[str, Any]]) -> None:
+            self._transfers_menu.clear()
+            if not jobs:
+                self._transfers_menu.add(rumps.MenuItem("no transfers yet"))
+                return
+            for job in jobs:
+                label = _format_job(job)
+
+                def _cb(_sender: Any, j: dict[str, Any] = job) -> None:
+                    self._on_click_job(j)
+
+                self._transfers_menu.add(rumps.MenuItem(label, callback=_cb))
+
+        # ---- menu actions -------------------------------------------------
+
+        def on_new_download(self, _sender: Any) -> None:
+            resp = rumps.Window(
+                title="New download",
+                message="Paste an HTTP(S) URL:",
+                default_text="",
+                ok="Download",
+                cancel="Cancel",
+                dimensions=(480, 20),
+            ).run()
+            if not resp.clicked:
+                return
+            url = resp.text.strip()
+            if not url.startswith(("http://", "https://")):
+                rumps.alert("Not a URL", "Slipstream only handles http:// and https://.")
+                return
+            self._queue_download(url)
+
+        def on_paste_url(self, _sender: Any) -> None:
+            url = _read_clipboard()
+            if not url.startswith(("http://", "https://")):
+                rumps.alert("Clipboard does not contain a URL")
+                return
+            self._queue_download(url)
+
+        def on_open_priors(self, _sender: Any) -> None:
+            path = Path("~/.slipstream/priors.json").expanduser()
+            if path.exists():
+                subprocess.Popen(["open", str(path)])
+            else:
+                rumps.alert(
+                    "No priors yet",
+                    f"{path} will be created on the first planner-enabled transfer.",
+                )
+
+        def on_open_daemon(self, _sender: Any) -> None:
+            subprocess.Popen(["open", f"{self.config.daemon_url}/docs"])
+
+        def on_toggle_planner(self, sender: Any) -> None:
+            self.config.use_planner = not self.config.use_planner
+            self.config.save()
+            state = "ON" if self.config.use_planner else "OFF"
+            rumps.notification(
+                "Slipstream",
+                f"Planner {state}",
+                f"Future downloads will use {'v2 planner' if self.config.use_planner else 'legacy v1 path'}.",
+            )
+
+        # ---- helpers ------------------------------------------------------
+
+        def _queue_download(self, url: str) -> None:
+            try:
+                self.client.create_download(
+                    url, mode=self.config.default_mode, planner=self.config.use_planner
+                )
+                rumps.notification("Slipstream", "Download queued", url[:80])
+            except DaemonUnreachable as e:
+                rumps.alert("Daemon not reachable", f"Is slipstream-daemon running?\n\n{e}")
+
+        def _on_click_job(self, job: dict[str, Any]) -> None:
+            if job.get("status") == "done":
+                _reveal_in_finder(job.get("output", ""))
+
+
+def main() -> None:
+    if rumps is None:
+        sys.stderr.write(
+            "slipstream-agent requires the 'rumps' package (macOS only).\n"
+            "Install with: pip install 'slipstream[agent]'\n"
+        )
+        raise SystemExit(1)
+    SlipstreamAgentApp().run()
+
+
+if __name__ == "__main__":
+    main()

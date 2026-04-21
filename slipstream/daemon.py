@@ -28,6 +28,7 @@ class DownloadRequest(BaseModel):
     max_helpers: int = 0
     chunk_size: int | None = None
     probe_bytes: int = DEFAULT_PROBE_BYTES
+    planner: bool = False  # opt into the v2 completion-time planner
 
 
 class UploadRequest(BaseModel):
@@ -86,6 +87,7 @@ async def _run_job(job: DownloadJob, req: DownloadRequest) -> None:
             False,
             False,
             5,
+            use_planner=req.planner,
         )
         job.return_code = rc
         job.status = "done" if rc == 0 else "failed"

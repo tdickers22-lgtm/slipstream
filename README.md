@@ -312,6 +312,22 @@ extension. When its badge says `ON`, ordinary HTTP(S) browser downloads are
 canceled and handed to the daemon, so the same adaptive Slipstream engine runs
 without changing the website's download button.
 
+### Menubar app (macOS)
+
+On macOS you can install the optional menubar agent:
+
+```bash
+pip install 'slipstream[agent]'
+slipstream-daemon &
+slipstream-agent
+```
+
+It polls the daemon every two seconds, shows active transfer count in the
+menubar title, and surfaces recent transfers in a submenu. Click a finished
+transfer to reveal it in Finder, use "New download…" or "Paste URL from
+clipboard" to queue transfers, and toggle the v2 planner on or off from the
+menu. Config lives at `~/.slipstream/agent.json`.
+
 ## Benchmarking
 
 ```bash

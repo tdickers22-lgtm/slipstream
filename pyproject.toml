@@ -20,6 +20,10 @@ slipstream-helper = "slipstream.helper:run"
 slipstream-coordinator = "slipstream.coordinator:run"
 slipstream-daemon = "slipstream.daemon:run"
 slipstream-receiver = "slipstream.receiver:run"
+slipstream-agent = "slipstream.agent.app:main"
+
+[project.optional-dependencies]
+agent = ["rumps>=0.4"]
 
 [build-system]
 requires = ["setuptools>=68"]
