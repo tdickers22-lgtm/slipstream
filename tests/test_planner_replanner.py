@@ -1,0 +1,58 @@
+"""Tests for the live lane re-planner."""
+
+from __future__ import annotations
+
+import time
+
+from slipstream.planner.models import LaneCapability, LaneKind
+from slipstream.planner.replanner import LiveReplanner, ReplannerConfig
+
+
+def _lane(label: str) -> LaneCapability:
+    return LaneCapability(kind=LaneKind.REMOTE_HELPER, label=label, endpoint=f"https://{label}")
+
+
+def test_does_not_fire_before_observe_window() -> None:
+    r = LiveReplanner(ReplannerConfig(observe_seconds=10.0, min_chunks_per_lane=1))
+    r.register(_lane("fast"))
+    r.register(_lane("slow"))
+    r.record_chunk(_lane("fast"), 1_000_000, 1.0)
+    r.record_chunk(_lane("slow"), 1_000_000, 1.0)
+    assert not r.should_replan()
+
+
+def test_retires_slow_lane_once_observe_window_passes() -> None:
+    r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1, retire_floor_factor=0.5))
+    fast = _lane("fast")
+    slow = _lane("slow")
+    r.register(fast)
+    r.register(slow)
+    r.record_chunk(fast, 100_000_000, 1.0)
+    r.record_chunk(slow, 1_000_000, 1.0)
+    time.sleep(0.01)
+    assert r.should_replan()
+    decision = r.decide()
+    assert "slow" in decision.retired
+    assert "fast" not in decision.retired
+
+
+def test_keeps_at_least_one_lane() -> None:
+    r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1, retire_floor_mbps=1_000_000.0))
+    fast = _lane("fast")
+    slow = _lane("slow")
+    r.register(fast)
+    r.register(slow)
+    r.record_chunk(fast, 1_000, 1.0)
+    r.record_chunk(slow, 500, 1.0)
+    time.sleep(0.01)
+    decision = r.decide()
+    assert len(decision.retired) <= 1
+    assert len(r.active_lanes()) >= 1
+
+
+def test_too_few_lanes_never_retires() -> None:
+    r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1, keep_at_least=1))
+    only = _lane("only")
+    r.register(only)
+    r.record_chunk(only, 1_000, 1.0)
+    assert r.decide().retired == ()

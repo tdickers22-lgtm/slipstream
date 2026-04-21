@@ -1,0 +1,66 @@
+"""Tests for the planner<->engine glue layer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from slipstream.engine.planner_glue import (
+    build_device_context,
+    plan_to_engine_lanes,
+    update_priors_from_lanes,
+)
+from slipstream.models import Lane
+from slipstream.planner.models import (
+    DeviceContext,
+    LaneCapability,
+    LaneKind,
+    PlanCandidate,
+)
+from slipstream.planner.priors import PriorsStore
+
+
+def test_plan_to_engine_lanes_preserves_kind_and_endpoint() -> None:
+    plan = PlanCandidate(
+        lanes=(
+            LaneCapability(kind=LaneKind.DIRECT, label="direct", throughput_mbps=100),
+            LaneCapability(
+                kind=LaneKind.REMOTE_HELPER,
+                label="h1",
+                endpoint="https://h1.example",
+                throughput_mbps=200,
+            ),
+        )
+    )
+    lanes = plan_to_engine_lanes(plan)
+    assert [lane.kind for lane in lanes] == ["direct", "helper"]
+    assert lanes[1].helper_url == "https://h1.example"
+    assert lanes[1].probe_mbps == 200
+
+
+def test_build_device_context_populates_basic_fields() -> None:
+    ctx = build_device_context()
+    assert isinstance(ctx, DeviceContext)
+    assert ctx.hostname
+    assert ctx.os
+
+
+def test_update_priors_from_lanes_writes_measurements(tmp_path: Path) -> None:
+    priors = PriorsStore(path=tmp_path / "priors.json")
+    plan_lanes = (
+        LaneCapability(kind=LaneKind.DIRECT, label="direct", throughput_mbps=100),
+        LaneCapability(
+            kind=LaneKind.REMOTE_HELPER, label="h1", endpoint="https://h1.example",
+            throughput_mbps=200, rtt_ms=30,
+        ),
+    )
+    engine_lanes = [
+        Lane(kind="direct", label="direct", bytes_done=100_000_000, elapsed_s=1.0),
+        Lane(kind="helper", label="h1", helper_url="https://h1.example",
+             bytes_done=200_000_000, elapsed_s=1.0),
+    ]
+    update_priors_from_lanes(priors, "https://origin.example/file", engine_lanes, plan_lanes)
+
+    direct_prior = priors.get("https://origin.example/file", "direct")
+    helper_prior = priors.get("https://origin.example/file", "helper:https://h1.example")
+    assert direct_prior is not None and direct_prior.mbps > 0
+    assert helper_prior is not None and helper_prior.mbps > 0

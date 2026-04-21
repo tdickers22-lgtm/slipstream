@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
 from ..engine.download import download
 from ..manifests.download import part_path_for
+from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size, safe_filename
 from .upload import upload_cli_main
 
@@ -57,6 +58,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
         help=f"max attempts for a chunk across helpers before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
+    p.add_argument(
+        "--planner", action="store_true",
+        default=os.environ.get("SLIPSTREAM_PLANNER", "").lower() in {"1", "true", "yes"},
+        help="use the v2 completion-time planner to pick lanes (env: SLIPSTREAM_PLANNER)",
+    )
+    p.add_argument(
+        "--telemetry-file",
+        default=os.environ.get("SLIPSTREAM_TELEMETRY_FILE", ""),
+        help="append JSONL planner/engine events to this file (env: SLIPSTREAM_TELEMETRY_FILE)",
+    )
     return p
 
 
@@ -68,6 +79,9 @@ def main() -> None:
     args = build_parser().parse_args()
     _validate(args)
 
+    if args.telemetry_file:
+        set_emitter(JSONLEmitter(args.telemetry_file))
+
     output = Path(args.output) if args.output else Path(safe_filename(args.url))
     try:
         rc = asyncio.run(
@@ -75,6 +89,7 @@ def main() -> None:
                 args.url, output, args.coordinator, args.secret, args.force, args.mode,
                 not args.no_resume, args.max_helpers, args.chunk_size, args.probe_bytes,
                 args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
+                use_planner=args.planner,
             )
         )
     except KeyboardInterrupt:

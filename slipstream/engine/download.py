@@ -23,10 +23,27 @@ from ..manifests.download import (
     prepare_resume_state,
 )
 from ..models import HelperProbe, Lane, RangeChunk, SourceInfo
+from ..planner import (
+    PlanningResult,
+    PriorsStore,
+    TransferIntent,
+)
+from ..planner.core import plan as planner_plan
+from ..planner.models import Direction
 from ..probes.direct import probe_direct
 from ..probes.helpers import select_helpers
 from ..probes.source import resolve_source
 from ..scoring import choose_lanes
+from ..telemetry import Event, EventKind, get_emitter
+from .planner_glue import (
+    build_device_context,
+    default_priors,
+    emit_plan_selected,
+    live_replan_task,
+    new_transfer_id,
+    plan_to_engine_lanes,
+    update_priors_from_lanes,
+)
 
 
 async def fetch_range_once(
@@ -118,10 +135,17 @@ async def _worker(
     consecutive_failures = 0
 
     while not stop_event.is_set():
+        if not lane.active:
+            return
         try:
             chunk = await asyncio.wait_for(queue.get(), timeout=0.2)
         except asyncio.TimeoutError:
             continue
+
+        if not lane.active:
+            await queue.put(chunk)
+            queue.task_done()
+            return
 
         try:
             chunk.attempts += 1
@@ -291,8 +315,14 @@ async def download(
     skip_probe: bool,
     force_probe: bool,
     max_chunk_attempts: int,
+    *,
+    use_planner: bool = False,
 ) -> int:
-    """Top-level download entrypoint. Returns a process exit code."""
+    """Top-level download entrypoint. Returns a process exit code.
+
+    ``use_planner`` opts into the v2 completion-time planner. When False
+    (the default), behavior is identical to v1.
+    """
     if output.exists() and not force:
         print(f"error: {output} already exists; pass --force to overwrite", file=sys.stderr)
         return 2
@@ -353,7 +383,53 @@ async def download(
                 print("error: coordinator returned no helpers", file=sys.stderr)
                 return 2
 
-        lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, selected)
+        transfer_id = new_transfer_id()
+        priors: PriorsStore | None = None
+        planning_result: PlanningResult | None = None
+
+        get_emitter().emit(
+            Event(
+                kind=EventKind.TRANSFER_STARTED,
+                transfer_id=transfer_id,
+                payload={
+                    "url": source.final_url,
+                    "size": source.size,
+                    "mode": mode,
+                    "planner": use_planner,
+                },
+            )
+        )
+
+        if use_planner:
+            priors = default_priors()
+            intent = TransferIntent(
+                direction=Direction.DOWNLOAD,
+                source_url=source.final_url,
+                target=output,
+                size_hint=source.size,
+                mode=mode,
+                max_helpers=max_helpers,
+                chunk_size=chunk_size,
+            )
+            planning_result = planner_plan(
+                intent=intent,
+                direct_probe=direct_probe,
+                helper_probes=selected,
+                device=build_device_context(),
+                priors=priors,
+            )
+            lanes = plan_to_engine_lanes(planning_result.chosen.plan)
+            lane_reason = f"planner: {planning_result.chosen.plan.rationale}"
+            emit_plan_selected(transfer_id, planning_result)
+            print(f"planner horizon: {planning_result.horizon}")
+            print(
+                f"planner expected completion: "
+                f"{planning_result.chosen.expected_seconds:.1f}s "
+                f"({planning_result.chosen.plan.rationale})"
+            )
+        else:
+            lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, selected)
+
         if not lanes:
             print("error: no usable download lane", file=sys.stderr)
             return 2
@@ -380,6 +456,9 @@ async def download(
         return await _run_transfer(
             probe, tmp, manifest_path, manifest, lanes, source, secret,
             pending_chunks, completed_bytes, max_chunk_attempts, output,
+            transfer_id=transfer_id,
+            planning_result=planning_result,
+            priors=priors,
         )
 
 
@@ -415,8 +494,24 @@ async def _run_transfer(
     completed_bytes: int,
     max_chunk_attempts: int,
     output: Path,
+    *,
+    transfer_id: str | None = None,
+    planning_result: PlanningResult | None = None,
+    priors: PriorsStore | None = None,
 ) -> int:
     fd = os.open(tmp, os.O_WRONLY)
+    replan_stop: asyncio.Event | None = None
+    replan_task: asyncio.Task | None = None
+    if planning_result is not None and transfer_id is not None:
+        replan_stop = asyncio.Event()
+        replan_task = asyncio.create_task(
+            live_replan_task(
+                transfer_id=transfer_id,
+                engine_lanes=lanes,
+                plan_lanes=planning_result.chosen.plan.lanes,
+                stop_event=replan_stop,
+            )
+        )
     try:
         with tqdm(
             total=source.size, initial=completed_bytes,
@@ -432,10 +527,25 @@ async def _run_transfer(
                     print(f"  - {err}", file=sys.stderr)
                 os.close(fd)
                 print(f"partial state kept for resume: {tmp}", file=sys.stderr)
+                if transfer_id:
+                    get_emitter().emit(
+                        Event(
+                            kind=EventKind.TRANSFER_FAILED,
+                            transfer_id=transfer_id,
+                            payload={"errors": fatal_errors[-8:]},
+                        )
+                    )
                 return 1
             if warnings:
                 print(f"completed with {len(warnings)} recovered lane error(s)")
     finally:
+        if replan_stop is not None:
+            replan_stop.set()
+        if replan_task is not None:
+            try:
+                await asyncio.wait_for(replan_task, timeout=1.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                replan_task.cancel()
         try:
             os.close(fd)
         except OSError:
@@ -445,12 +555,38 @@ async def _run_transfer(
     manifest_path.unlink(missing_ok=True)
     for lane in lanes:
         if lane.bytes_done:
-            mbps = lane.bytes_done * 8 / lane.elapsed_s / 1e6 if lane.elapsed_s > 0 else 0.0
+            mbps = lane.measured_mbps
             cache_note = f", {lane.cache_hits} cache hit(s)" if lane.cache_hits else ""
             print(
                 f"lane {lane.label}: {lane.chunks_done} chunk(s), "
                 f"{lane.bytes_done / 1e6:.1f} MB, {mbps:.1f} Mbps{cache_note}"
             )
+
+    if planning_result is not None and priors is not None:
+        update_priors_from_lanes(
+            priors, source.final_url, lanes, planning_result.chosen.plan.lanes
+        )
+    if transfer_id:
+        get_emitter().emit(
+            Event(
+                kind=EventKind.TRANSFER_COMPLETED,
+                transfer_id=transfer_id,
+                payload={
+                    "size": source.size,
+                    "lanes": [
+                        {
+                            "label": lane.label,
+                            "bytes_done": lane.bytes_done,
+                            "elapsed_s": lane.elapsed_s,
+                            "mbps": lane.measured_mbps,
+                            "errors": lane.errors,
+                            "retired": not lane.active,
+                        }
+                        for lane in lanes
+                    ],
+                },
+            )
+        )
     print(f"done: {output} ({source.size} bytes)")
     return 0
 

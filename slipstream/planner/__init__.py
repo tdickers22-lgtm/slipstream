@@ -1,24 +1,59 @@
-"""Transfer planner (Phase 1+): completion-time-aware plan objects.
+"""Slipstream v2 planner: completion-time-aware plan selection.
 
-Phase 0 exposes the models only. The plan scoring engine, probe-orchestration
-glue, and re-planning loop land in Phase 1 after the current direct+helper
-lanes have been wrapped behind the ``LaneCapability`` interface.
+Public surface:
+
+* :class:`TransferIntent`, :class:`DeviceContext`, :class:`LaneCapability`,
+  :class:`PlanCandidate`, :class:`PlanEstimate`, :class:`LivePlanState`
+  - planning vocabulary used across phases.
+* :func:`plan` - pick a completion-time-minimizing plan given probes.
+* :func:`estimate_plan` - score one plan.
+* :class:`PriorsStore` - persist/recall prior lane metrics per destination.
+* :class:`LiveReplanner` - retire bad lanes mid-transfer.
 """
 
+from .core import (
+    PlannerConfig,
+    PlanningResult,
+    direct_lane_from_probe,
+    helper_lane_from_probe,
+    horizon_for,
+    plan,
+)
 from .models import (
     DeviceContext,
+    Direction,
     LaneCapability,
+    LaneKind,
     LivePlanState,
     PlanCandidate,
     PlanEstimate,
     TransferIntent,
 )
+from .objective import ObjectiveConfig, estimate_plan
+from .priors import PriorMetrics, PriorsStore
+from .replanner import LaneLive, LiveReplanner, ReplanDecision, ReplannerConfig
 
 __all__ = [
     "DeviceContext",
+    "Direction",
     "LaneCapability",
+    "LaneKind",
+    "LaneLive",
     "LivePlanState",
+    "LiveReplanner",
+    "ObjectiveConfig",
     "PlanCandidate",
     "PlanEstimate",
+    "PlannerConfig",
+    "PlanningResult",
+    "PriorMetrics",
+    "PriorsStore",
+    "ReplanDecision",
+    "ReplannerConfig",
     "TransferIntent",
+    "direct_lane_from_probe",
+    "estimate_plan",
+    "helper_lane_from_probe",
+    "horizon_for",
+    "plan",
 ]

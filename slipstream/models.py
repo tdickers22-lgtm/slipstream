@@ -78,9 +78,16 @@ class Lane:
     errors: int = 0
     elapsed_s: float = 0.0
     cache_hits: int = 0
+    active: bool = True
 
     @property
     def id(self) -> str:
         if self.kind == "direct":
             return "direct"
         return f"helper:{self.helper_url or self.label}"
+
+    @property
+    def measured_mbps(self) -> float:
+        if self.elapsed_s <= 0:
+            return 0.0
+        return (self.bytes_done * 8) / (self.elapsed_s * 1e6)
