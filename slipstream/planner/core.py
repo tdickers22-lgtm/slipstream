@@ -53,11 +53,20 @@ from .priors import PriorsStore
 TINY_BYTES = 16 * MIB
 MEDIUM_BYTES = 256 * MIB
 
-# Phase 2.3: relays slower than this fraction of the direct throughput
-# contribute less byte-count than they cost in straggler risk / chunk
-# setup. Dropping them prevents the "loopback peer" degenerate case where
-# a peer on the same uplink as direct merely steals bandwidth.
-SLOW_RELAY_DROP_FACTOR = 0.2
+# Phase 2.3/2.9: relays whose measured throughput is a tiny fraction of
+# direct don't meaningfully contribute and risk creating stragglers.
+# Phase 2.9 loosened the threshold from 0.20 -> 0.03 because on high-RTT
+# routes (Sydney/Tokyo-to-client) a 256 KB probe measures the TCP
+# slow-start ramp, not steady state. Actual helper throughput can be
+# 10-15x the probe number - Tokyo Fly helper probed at 2.8 Mbps but
+# delivered 31.5 Mbps in real chunk transfers to Montreal. The old 20%
+# floor silently dropped helpers that would have pulled their weight.
+#
+# The work-stealing queue and live replanner handle true stragglers
+# (lanes that finish zero chunks in the observe window get retired),
+# so the filter is now only a safety net against egregiously broken
+# helpers (floor of max(3%_of_direct, 1 Mbps)).
+SLOW_RELAY_DROP_FACTOR = 0.03
 # Priors are post-transfer measurements (ground truth). If they are
 # substantially higher than a small TCP-slow-start-dominated probe, trust
 # them, discounted slightly for variance.

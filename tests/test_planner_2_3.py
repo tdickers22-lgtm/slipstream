@@ -75,25 +75,32 @@ class TestApplyPrior:
 
 
 class TestFilterSlowRelays:
-    def test_drops_relay_slower_than_20_percent_of_direct(self) -> None:
-        direct = _cap(LaneKind.DIRECT, mbps=50.0)
+    def test_drops_relay_dramatically_below_floor(self) -> None:
+        """Phase 2.9: the filter is now a 3%-of-direct safety net, not a 20%
+        floor. Probes on high-RTT routes are TCP-slow-start-dominated, so
+        the probe number is a lower bound on real throughput. The filter
+        only catches relays that are egregiously slow relative to direct."""
+        direct = _cap(LaneKind.DIRECT, mbps=100.0)
         relays = [
-            _cap(LaneKind.REMOTE_HELPER, mbps=20.0, url="fast"),
-            _cap(LaneKind.LOCAL_PEER, mbps=2.0, url="slow-peer"),
+            _cap(LaneKind.REMOTE_HELPER, mbps=50.0, url="fast"),
+            _cap(LaneKind.REMOTE_HELPER, mbps=5.0, url="ok"),  # 5% of direct
+            _cap(LaneKind.LOCAL_PEER, mbps=1.0, url="too-slow"),  # 1% of direct
         ]
         kept = _filter_slow_relays(direct, relays)
         labels = {r.label for r in kept}
         assert "fast" in labels
-        assert "slow-peer" not in labels
+        assert "ok" in labels  # 5% passes the 3% floor
+        assert "too-slow" not in labels
 
     def test_keeps_all_when_no_direct(self) -> None:
         relays = [
             _cap(LaneKind.REMOTE_HELPER, mbps=50.0, url="a"),
             _cap(LaneKind.REMOTE_HELPER, mbps=5.0, url="b"),
+            _cap(LaneKind.REMOTE_HELPER, mbps=0.5, url="c"),  # 1% of 50 - dropped
         ]
-        # With no direct, baseline is the fastest relay (50). Floor is 10.
+        # With no direct, baseline is the fastest relay (50). Floor is 50 * 0.03 = 1.5.
         kept = _filter_slow_relays(None, relays)
-        assert {r.label for r in kept} == {"a"}
+        assert {r.label for r in kept} == {"a", "b"}
 
     def test_no_relays_returns_empty(self) -> None:
         direct = _cap(LaneKind.DIRECT, mbps=50.0)
