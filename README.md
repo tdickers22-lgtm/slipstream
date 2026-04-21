@@ -21,7 +21,7 @@ v2 replaces the v1 heuristic lane picker with a full completion-time planner and
 
 See `bench/phase2_real.sh` for a reproducible harness that exercises all four lane configurations end-to-end.
 
-**Blueprint mapping:** [docs/blueprint-coverage.md](docs/blueprint-coverage.md) lists PDF sections vs code. **Risk-aware planning:** set `SLIPSTREAM_PLANNER_RISK_LAMBDA` (e.g. `0.15`) to rank plans by mean time plus λ·√Var(T) when probe noise is high (see `slipstream/planner/objective.py`).
+**Blueprint checklist:** [docs/blueprint-coverage.md](docs/blueprint-coverage.md) is the **canonical** v2 theme checklist (every row Done or N/A, with code pointers). Treat [docs/slipstream-perfect-version-roadmap.pdf](docs/slipstream-perfect-version-roadmap.pdf) as a **snapshot** of the original essay; if they disagree, trust the markdown. **Risk-aware planning:** set `SLIPSTREAM_PLANNER_RISK_LAMBDA` (e.g. `0.15`) to rank plans by mean time plus λ·√Var(T) when probe noise is high (see `slipstream/planner/objective.py`).
 
 ## Architecture
 
