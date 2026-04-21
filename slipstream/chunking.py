@@ -43,16 +43,26 @@ def choose_chunk_size(
     # stealing; single-lane gets one long connection just like curl does.
     if lanes <= 1:
         return size
+    # Phase 2.8: match v1's chunk density for the common case.
+    #
+    # History: Phase 2.5 bumped small/medium-file multi-lane to ``lanes * 3``
+    # to give work-stealing room when one lane ran 10x slower than the
+    # others. That was specifically the loopback-peer straggler case -
+    # which Phase 2.6 solved another way, by excluding loopback peers from
+    # hybrid plans entirely.
+    #
+    # With that straggler gone, the extra chunks hurt more than they help:
+    # each chunk pays fresh Range-request TTFB on a high-RTT helper leg
+    # (~800ms each on Sydney), and v1's ``lanes * 2`` -> 2 chunks per lane
+    # is plenty of work-stealing headroom for a fleet of roughly balanced
+    # helpers. The v1 benchmark at 77 Mbps vs curl's 56 Mbps on this same
+    # file used exactly this density (3 lanes, 3-4 chunks total).
     if size <= 300 * MIB:
-        # Small/medium files need lots of work-stealing headroom because a
-        # single slow lane with an equal-sized chunk becomes a straggler.
-        # Phase 2.2/2.5: 3x lanes (capped at 32) gives fast lanes room to
-        # drain the queue while slow lanes contribute what they can.
-        target_chunks = min(32, max(lanes * 3, 4))
+        target_chunks = min(32, max(lanes * 2, 4))
     elif size <= lanes * MAX_AUTO_CHUNK:
-        target_chunks = max(lanes * 3, 3)
+        target_chunks = max(lanes * 2, 2)
     elif size <= 1024 * MIB:
-        target_chunks = lanes * 3
+        target_chunks = lanes * 2
     elif size <= 4 * 1024 * MIB:
         target_chunks = lanes * 4
     else:

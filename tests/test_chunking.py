@@ -70,21 +70,22 @@ class TestAdaptiveMinForParallelism:
 
 
 class TestWorkStealingHeadroom:
-    """Phase 2.2: need enough chunks that a slow lane doesn't straggle."""
+    """Phase 2.8: chunks >= lanes * 2 gives enough work-stealing room for
+    balanced-lane fleets without paying extra Range-request TTFB on every
+    chunk. v1 had ``lanes`` chunks which was slightly too tight; Phase 2.5
+    briefly tried ``lanes * 3`` which was too loose on high-RTT helpers.
+    """
 
-    def test_27mb_3lane_now_has_work_stealing_headroom(self) -> None:
-        """Regression: 27 MB / 3 lanes produced 3 chunks in Phase 2.1 -> now >=9.
-
-        With only 3 chunks a 10x-slower lane became a straggler. We need
-        enough chunks that fast lanes can drain the queue while slow lanes
-        contribute what they can.
-        """
+    def test_27mb_3lane_gets_at_least_lanes_chunks(self) -> None:
+        """Regression for Phase 2.1: a small multi-lane transfer must still
+        give every lane something to pull, even if that means chunks below
+        ``MIN_AUTO_CHUNK``."""
         size = 27 * MIB
         chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
-        assert chunks >= 9, f"expected >=9 chunks, got {chunks} (chunk_size={chunk_size})"
+        assert chunks >= 3, f"expected >=3 chunks, got {chunks} (chunk_size={chunk_size})"
 
-    def test_100mb_3lane_still_gets_headroom(self) -> None:
+    def test_100mb_3lane_has_headroom(self) -> None:
         size = 100 * MIB
         chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
@@ -97,21 +98,29 @@ class TestWorkStealingHeadroom:
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
         assert chunks <= 32
 
-    def test_134mb_2lane_has_work_stealing_headroom(self) -> None:
-        """Phase 2.5 regression: the user's RIKEN trial got only 4 chunks
-        (2 per lane), so a 10x-slower lane had no room to be work-stolen
-        around. Widening the small-file branch to 300 MiB and using
-        lanes * 3 chunks gives 6+ chunks for this case."""
+    def test_134mb_2lane_gets_lanes_times_two(self) -> None:
+        """Phase 2.8: ``lanes * 2`` for the 300 MiB branch means 2 lanes
+        yields at least 4 chunks - enough work-stealing room without over-
+        fragmenting on high-RTT helpers."""
         size = 134 * MIB
         chunk_size = choose_chunk_size(size=size, lane_count=2, requested=None)
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
-        assert chunks >= 6, f"expected >=6 chunks, got {chunks} (chunk_size={chunk_size})"
+        assert chunks >= 4, f"expected >=4 chunks, got {chunks} (chunk_size={chunk_size})"
 
-    def test_256mb_3lane_has_work_stealing_headroom(self) -> None:
+    def test_134mb_3lane_matches_v1_density(self) -> None:
+        """The v1 benchmark that delivered 77 Mbps vs curl's 56 Mbps on
+        this file used roughly 3-6 chunks; anything higher paid extra
+        Range-request TTFB per chunk that hurt on a Sydney->source leg."""
+        size = 134 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert 3 <= chunks <= 8, f"expected 3-8 chunks, got {chunks} (chunk_size={chunk_size})"
+
+    def test_256mb_3lane_gets_lanes_times_two(self) -> None:
         size = 256 * MIB
         chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
         chunks = size // chunk_size + (1 if size % chunk_size else 0)
-        assert chunks >= 9
+        assert chunks >= 6
 
 
 class TestBuildChunks:
