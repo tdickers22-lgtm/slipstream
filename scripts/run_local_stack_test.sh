@@ -2,7 +2,7 @@
 # Local integration test: origin + coordinator + helper + slipstream.
 #
 #   ./scripts/run_local_stack_test.sh           # small file, --mode auto (often direct-only)
-#   ./scripts/run_local_stack_test.sh helpers   # ~40 MiB, --mode helpers (uses relay helper)
+#   ./scripts/run_local_stack_test.sh helpers   # ~24 MiB, --mode helpers (uses relay helper)
 #
 # Artifacts:  $REPO/.slipstream-local-runs/run-<timestamp>/
 # Latest link: $REPO/.slipstream-local-runs/latest  ->  same directory
@@ -32,7 +32,8 @@ RUN="$RUN_ROOT/run-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$RUN"
 
 if [[ "$MODE" == "helpers" ]]; then
-  MB=40
+  # Large enough for multiple chunks at 4 MiB; not huge (faster dd than 100+ MiB).
+  MB=24
   dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count="$MB" 2>/dev/null
   SLIP_ARGS=(--mode helpers --chunk-size 4m)
 else
