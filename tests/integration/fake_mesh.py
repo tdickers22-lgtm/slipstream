@@ -12,10 +12,20 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from starlette.responses import Response
 
 
-def build_mesh_app(payload: bytes) -> FastAPI:
-    """Return a FastAPI app serving ``payload`` from ``/file`` plus test lanes."""
+def build_mesh_app(
+    payload: bytes,
+    *,
+    h1_fail_fetch_once_on_number: int | None = None,
+) -> FastAPI:
+    """Return a FastAPI app serving ``payload`` from ``/file`` plus test lanes.
+
+    ``h1_fail_fetch_once_on_number``: if set, the Nth request to ``/h1/fetch``
+    returns HTTP 503 once (fault-injection for chunk retry tests). The first
+    request is usually a probe fetch; count includes probes.
+    """
 
     size = len(payload)
+    state: dict = {"fetch_n": 0, "failed_once": False}
 
     app = FastAPI()
 
@@ -76,6 +86,14 @@ def build_mesh_app(payload: bytes) -> FastAPI:
             raise HTTPException(400, "expected origin url")
         if end < start:
             raise HTTPException(400, "bad range")
+        state["fetch_n"] += 1
+        if (
+            h1_fail_fetch_once_on_number is not None
+            and not state["failed_once"]
+            and state["fetch_n"] == h1_fail_fetch_once_on_number
+        ):
+            state["failed_once"] = True
+            raise HTTPException(503, "injected transient helper failure")
         chunk = payload[start : end + 1]
         return Response(content=chunk, media_type="application/octet-stream")
 
