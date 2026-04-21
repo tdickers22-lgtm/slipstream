@@ -23,7 +23,7 @@ Cross-reference for the Slipstream v2 blueprint (device-maximizing transfer). â€
 | Shell / Finder shortcuts helper | Done | `cli/shell.py` |
 | **Default: v2 planner on** | Done | CLI + daemon; opt out with `--no-planner` or `SLIPSTREAM_PLANNER=0` |
 | Full OS Finder/Explorer native plugins | Partial | User installs Quick Action / registry from `slipstream shell install` |
-| End-to-end payload encryption beyond TLS | Not done | Would need a designed crypto protocol + helper changes |
+| End-to-end payload encryption beyond TLS | Partial | TLS + optional AEAD over `/fetch` (X25519 + HKDF + AES-GCM frames; `SLIPSTREAM_RELAY_CRYPTO`, helper `SLIPSTREAM_RELAY_X25519_PRIVATE_KEY`). Not helper-blind E2E over arbitrary HTTP. |
 | Multi-WAN as arbitrary policy graph | Partial | Binds only; no full SD-WAN control plane |
 | Enterprise fleet / billing | Not done | Coordinator is file-based |
 | Formal optimality proofs | N/A | Network is non-stationary; we use estimators + robust ranking |

@@ -19,7 +19,9 @@ from ..constants import (
     SKIP_HELPERS_DIRECT_MBPS_FLOOR,
     SKIP_HELPERS_FILE_SIZE_CEILING,
     STREAM_CHUNK_SIZE,
+    relay_crypto_enabled_from_env,
 )
+from ..crypto.relay import RelayCryptoError, decrypt_record_stream
 from ..net import make_async_client, parse_bind_addresses
 from ..relay_policy import filter_helper_urls_for_policy
 from ..transforms.selective_compression import (
@@ -49,6 +51,7 @@ from ..probes.helpers import select_helpers
 from ..probes.source import resolve_source
 from ..scoring import choose_lanes
 from ..telemetry import Event, EventKind, get_emitter
+from .relay_fetch import RelayFetchContext
 from .planner_glue import (
     build_device_context,
     default_priors,
@@ -71,6 +74,7 @@ async def fetch_range_once(
     secret: str,
     progress: tqdm,
     source_size: int | None = None,
+    relay_ctx: RelayFetchContext | None = None,
 ) -> tuple[str, bool]:
     """Fetch one byte range through ``lane``, writing at the correct offset.
 
@@ -93,6 +97,11 @@ async def fetch_range_once(
     request_url, params, headers, require_partial = _lane_request(
         lane, source_url, start, end, secret, whole_file=whole_file
     )
+    sess = None
+    if relay_ctx and lane.kind in ("helper", "peer") and lane.helper_url:
+        sess = await relay_ctx.ensure(client, lane.helper_url)
+        if sess:
+            headers = {**headers, "X-Slipstream-Client-Pub": sess.client_pub_b64}
 
     received = 0
     pos = start
@@ -106,16 +115,58 @@ async def fetch_range_once(
             if require_partial and r.status_code != 206:
                 raise DownloadError(f"direct range returned HTTP {r.status_code}")
             cache_hit = r.headers.get("x-slipstream-cache", "").upper() == "HIT"
-            async for data in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
-                if received + len(data) > expected:
+            enc = r.headers.get("x-slipstream-enc", "").lower() == "v1"
+            if sess and not enc:
+                raise DownloadError(
+                    f"{lane.label}: relay crypto enabled but helper returned plaintext "
+                    f"(missing X-Slipstream-Enc)"
+                )
+            if enc and sess is None:
+                raise DownloadError(
+                    f"{lane.label}: unexpected encrypted relay response without a session"
+                )
+            plain_hdr = r.headers.get("x-slipstream-plain-bytes")
+            if plain_hdr is not None:
+                try:
+                    if int(plain_hdr) != expected:
+                        raise DownloadError(
+                            f"{lane.label}: X-Slipstream-Plain-Bytes mismatch "
+                            f"(expected {expected}, got {plain_hdr})"
+                        )
+                except ValueError as e:
                     raise DownloadError(
-                        f"long read from {lane.label}: got more than {expected} bytes"
-                    )
-                os.pwrite(fd, data, pos)
-                hasher.update(data)
-                pos += len(data)
-                received += len(data)
-                progress.update(len(data))
+                        f"{lane.label}: invalid X-Slipstream-Plain-Bytes header"
+                    ) from e
+
+            if enc and sess is not None:
+                try:
+                    async for data in decrypt_record_stream(
+                        r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE),
+                        sess.aes_key,
+                        expected_plaintext=expected,
+                    ):
+                        if received + len(data) > expected:
+                            raise DownloadError(
+                                f"long read from {lane.label}: got more than {expected} bytes"
+                            )
+                        os.pwrite(fd, data, pos)
+                        hasher.update(data)
+                        pos += len(data)
+                        received += len(data)
+                        progress.update(len(data))
+                except RelayCryptoError as e:
+                    raise DownloadError(f"{lane.label}: relay decrypt failed: {e}") from e
+            else:
+                async for data in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                    if received + len(data) > expected:
+                        raise DownloadError(
+                            f"long read from {lane.label}: got more than {expected} bytes"
+                        )
+                    os.pwrite(fd, data, pos)
+                    hasher.update(data)
+                    pos += len(data)
+                    received += len(data)
+                    progress.update(len(data))
 
         if received != expected:
             raise DownloadError(
@@ -186,6 +237,7 @@ async def _worker_loop(
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
     source_size: int | None = None,
+    relay_ctx: RelayFetchContext | None = None,
 ) -> None:
     consecutive_failures = 0
 
@@ -208,6 +260,7 @@ async def _worker_loop(
             sha256, cache_hit = await fetch_range_once(
                 client, lane, source_url, chunk.start, chunk.end, fd, secret, progress,
                 source_size=source_size,
+                relay_ctx=relay_ctx,
             )
             elapsed = time.perf_counter() - t0
             lane.chunks_done += 1
@@ -259,6 +312,7 @@ async def _worker(
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
     source_size: int | None = None,
+    relay_ctx: RelayFetchContext | None = None,
 ) -> None:
     """Per-lane worker; uses a dedicated bound client for multi-WAN direct legs."""
     if lane.local_bind:
@@ -279,6 +333,7 @@ async def _worker(
                 manifest_path,
                 manifest_lock,
                 source_size=source_size,
+                relay_ctx=relay_ctx,
             )
     else:
         await _worker_loop(
@@ -297,6 +352,7 @@ async def _worker(
             manifest_path,
             manifest_lock,
             source_size=source_size,
+            relay_ctx=relay_ctx,
         )
 
 
@@ -312,6 +368,7 @@ async def run_chunk_queue(
     manifest: dict,
     manifest_path: Path,
     source_size: int | None = None,
+    relay_ctx: RelayFetchContext | None = None,
 ) -> tuple[list[str], list[str]]:
     """Run a work-stealing chunk queue across all ``lanes`` until drain or stop."""
     queue: asyncio.Queue[RangeChunk] = asyncio.Queue()
@@ -327,7 +384,7 @@ async def run_chunk_queue(
             _worker(
                 client, lane, source_url, fd, secret, progress, queue, stop_event,
                 warnings, fatal_errors, max_chunk_attempts, manifest, manifest_path,
-                manifest_lock, source_size=source_size,
+                manifest_lock, source_size=source_size, relay_ctx=relay_ctx,
             )
         )
         for lane in lanes
@@ -671,6 +728,7 @@ async def _download_ranged(
             f"{completed_bytes / 1e6:.1f} MB already done"
         )
 
+    relay_ctx = RelayFetchContext(relay_crypto_enabled_from_env())
     return await _run_transfer(
         probe, tmp, manifest_path, manifest, lanes, source, secret,
         pending_chunks, completed_bytes, max_chunk_attempts, output, coordinator,
@@ -678,6 +736,7 @@ async def _download_ranged(
         planning_result=planning_result,
         priors=priors,
         write_receipt=write_receipt,
+        relay_ctx=relay_ctx,
     )
 
 
@@ -799,6 +858,7 @@ async def _run_transfer(
     planning_result: PlanningResult | None = None,
     priors: PriorsStore | None = None,
     write_receipt: bool = False,
+    relay_ctx: RelayFetchContext | None = None,
 ) -> int:
     fd = os.open(tmp, os.O_WRONLY)
     replan_stop: asyncio.Event | None = None
@@ -823,6 +883,7 @@ async def _run_transfer(
                 client, lanes, source.final_url, fd, secret, progress,
                 pending_chunks, max_chunk_attempts, manifest, manifest_path,
                 source_size=source.size,
+                relay_ctx=relay_ctx,
             )
             wall_s = time.perf_counter() - t_wall0
             if fatal_errors:

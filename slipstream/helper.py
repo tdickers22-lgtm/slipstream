@@ -397,8 +397,44 @@ async def _follow_redirects(
     raise HTTPException(502, "too many redirects")
 
 
+def _relay_aes_key_from_client_pub(client_pub_b64: str) -> bytes:
+    """Derive AES-256 key for encrypting a /fetch body (helper side)."""
+    from .crypto.relay import (
+        RelayCryptoError,
+        crypto_available,
+        hkdf_aes_key,
+        load_helper_x25519_private,
+        x25519_derive_shared,
+    )
+
+    if not crypto_available():
+        raise HTTPException(
+            503,
+            "relay encryption requires the cryptography package on the helper",
+        )
+    priv = load_helper_x25519_private()
+    if not priv:
+        raise HTTPException(
+            503,
+            "relay encryption requested but SLIPSTREAM_RELAY_X25519_PRIVATE_KEY is not set",
+        )
+    try:
+        peer_pub = base64.b64decode(client_pub_b64, validate=True)
+    except Exception as e:
+        raise HTTPException(400, "invalid X-Slipstream-Client-Pub") from e
+    if len(peer_pub) != 32:
+        raise HTTPException(400, "X-Slipstream-Client-Pub must decode to 32 bytes")
+    try:
+        shared = x25519_derive_shared(priv, peer_pub)
+        return hkdf_aes_key(shared)
+    except RelayCryptoError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @app.get("/health")
 async def health():
+    from .crypto.relay import health_relay_crypto_payload
+
     return {
         "status": "ok",
         "region": os.environ.get("FLY_REGION", ""),
@@ -410,6 +446,7 @@ async def health():
         },
         "upload": {"content_range_relay": True, "target_probe": True},
         "allow_private_targets": ALLOW_PRIVATE_TARGETS,
+        "relay_crypto": health_relay_crypto_payload(),
     }
 
 
@@ -690,6 +727,7 @@ async def fetch(
     start: int = Query(..., ge=0),
     end: int = Query(..., ge=0),
     authorization: Optional[str] = Header(None),
+    x_slipstream_client_pub: Optional[str] = Header(None),
 ):
     _require_auth(authorization)
 
@@ -699,9 +737,29 @@ async def fetch(
     await _validate_url(url)
     expected = end - start + 1
 
+    aes_key: bytes | None = None
+    if x_slipstream_client_pub:
+        aes_key = _relay_aes_key_from_client_pub(x_slipstream_client_pub.strip())
+
     cached = _cached_entry(url, start, end)
     if cached:
         data_path, _ = cached
+        if aes_key:
+            from .crypto.relay import encrypt_upstream_chunks
+
+            async def enc_cached():
+                async for rec in encrypt_upstream_chunks(_iter_file(data_path), aes_key):
+                    yield rec
+
+            return StreamingResponse(
+                enc_cached(),
+                media_type="application/octet-stream",
+                headers={
+                    "X-Slipstream-Enc": "v1",
+                    "X-Slipstream-Plain-Bytes": str(expected),
+                    "X-Slipstream-Cache": "HIT",
+                },
+            )
         return StreamingResponse(
             _iter_file(data_path),
             media_type="application/octet-stream",
@@ -759,7 +817,7 @@ async def fetch(
             cache_file = None
             cache_tmp = None
 
-    async def stream():
+    async def plaintext_stream():
         # aiter_raw (not aiter_bytes) yields undecoded wire bytes. We never want
         # httpx to decompress: if the source ignores identity and gzips anyway,
         # partial ranges aren't valid gzip streams and decoding would fail.
@@ -816,8 +874,25 @@ async def fetch(
                 elif cache_tmp is not None:
                     cache_tmp.unlink(missing_ok=True)
 
+    if aes_key:
+        from .crypto.relay import encrypt_upstream_chunks
+
+        async def enc_body():
+            async for rec in encrypt_upstream_chunks(plaintext_stream(), aes_key):
+                yield rec
+
+        return StreamingResponse(
+            enc_body(),
+            media_type="application/octet-stream",
+            headers={
+                "X-Slipstream-Enc": "v1",
+                "X-Slipstream-Plain-Bytes": str(expected),
+                "X-Slipstream-Cache": "MISS" if cacheable else "BYPASS",
+            },
+        )
+
     return StreamingResponse(
-        stream(),
+        plaintext_stream(),
         media_type="application/octet-stream",
         headers={
             "Content-Length": str(expected),

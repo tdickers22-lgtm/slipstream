@@ -30,6 +30,17 @@ DEFAULT_CHUNK_ATTEMPTS = 5
 DEFAULT_COORDINATOR = "http://localhost:8000"
 
 
+def relay_crypto_enabled_from_env() -> bool:
+    """Application-layer relay encryption (X25519 + AES-GCM over /fetch).
+
+    Set ``SLIPSTREAM_RELAY_CRYPTO=1`` (or ``true`` / ``yes`` / ``on``) when the
+    helper advertises a relay public key in ``GET /health`` and ``cryptography``
+    is installed on the client.
+    """
+    v = os.environ.get("SLIPSTREAM_RELAY_CRYPTO", "").strip().lower()
+    return v in {"1", "true", "yes", "on"}
+
+
 def planner_enabled_from_env() -> bool:
     """When unset, the v2 completion-time planner is enabled (blueprint default).
 
