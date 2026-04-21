@@ -1,40 +1,33 @@
-# Fly.io config for a Slipstream helper.
-# Deploy:   flyctl launch --no-deploy  (accepts this file)  then  flyctl deploy
-# Secrets:  flyctl secrets set SLIPSTREAM_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')
+# fly.toml app configuration file generated for slipstream-helper-tdickers on 2026-04-20T19:50:34-04:00
 #
-# Pick a region far from where you download TO. `syd` (Sydney) is a good
-# default for North-American users; swap `primary_region` for another Fly
-# region code if your benchmark source lives elsewhere:
-#   syd = Sydney, nrt = Tokyo, sin = Singapore, fra = Frankfurt,
-#   gru = São Paulo, bom = Mumbai.
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
 
-app = "slipstream-helper"
-primary_region = "syd"
+app = 'slipstream-helper-tdickers'
+primary_region = 'syd'
 
 [build]
-  dockerfile = "Dockerfile"
+  dockerfile = 'Dockerfile'
 
 [env]
-  PORT = "8001"
+  PORT = '8001'
 
 [http_service]
   internal_port = 8001
   force_https = true
-  # Keep one machine running so the helper answers the first request quickly.
-  # On the free shared-cpu-1x tier you get up to 3 machines-hours free.
-  auto_stop_machines = "off"
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
 
   [[http_service.checks]]
-    interval = "30s"
-    timeout = "5s"
-    grace_period = "10s"
-    method = "GET"
-    path = "/health"
+    interval = '30s'
+    timeout = '5s'
+    grace_period = '10s'
+    method = 'GET'
+    path = '/health'
 
 [[vm]]
-  size = "shared-cpu-1x"
-  memory = "512mb"
-  cpu_kind = "shared"
+  size = 'shared-cpu-1x'
+  memory = '512mb'
   cpus = 1
+  memory_mb = 512

@@ -2,7 +2,7 @@
 
 Runs curl, aria2c (if available), and slipstream against the same source URL(s),
 measures elapsed wall time and throughput, verifies byte integrity via SHA-256,
-and writes a markdown report + JSON trace.
+and writes a markdown report plus JSON/CSV traces.
 
 Usage:
     python bench/benchmark.py URL [URL ...] [-n TRIALS] [--methods curl,aria2c,slipstream]
@@ -16,9 +16,11 @@ Example:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -27,7 +29,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from statistics import median
+from statistics import mean, median, stdev
 
 
 def sha256_of(path: Path) -> str:
@@ -69,8 +71,9 @@ def run_slipstream(url: str, out: Path, coordinator: str, secret: str) -> None:
     env = {**os.environ, "SLIPSTREAM_COORDINATOR": coordinator}
     if secret:
         env["SLIPSTREAM_SECRET"] = secret
+    extra_args = shlex.split(os.environ.get("SLIPSTREAM_ARGS", ""))
     subprocess.run(
-        ["slipstream", "-f", url, "-o", str(out)],
+        ["slipstream", "-f", url, "-o", str(out), *extra_args],
         check=True,
         env=env,
     )
@@ -125,6 +128,54 @@ def measure(
     }
 
 
+def summarize_trials(results: list[dict], url: str, method: str) -> dict:
+    subset = [r for r in results if r["url"] == url and r["method"] == method]
+    ok = [r for r in subset if r["ok"]]
+    failed = len(subset) - len(ok)
+    if not ok:
+        return {"ok": False, "failed": failed, "trials": len(subset)}
+    mbps = [float(r["throughput_mbps"]) for r in ok]
+    elapsed = [float(r["elapsed_s"]) for r in ok]
+    size = int(ok[0]["bytes"])
+    avg = mean(mbps)
+    sd = stdev(mbps) if len(mbps) > 1 else 0.0
+    return {
+        "ok": True,
+        "trials": len(subset),
+        "successes": len(ok),
+        "failed": failed,
+        "bytes": size,
+        "median_mbps": median(mbps),
+        "mean_mbps": avg,
+        "min_mbps": min(mbps),
+        "max_mbps": max(mbps),
+        "stdev_mbps": sd,
+        "cv": sd / avg if avg else 0.0,
+        "median_elapsed_s": median(elapsed),
+        "mean_elapsed_s": mean(elapsed),
+    }
+
+
+def write_csv(results: list[dict], path: Path) -> None:
+    fieldnames = [
+        "timestamp",
+        "url",
+        "method",
+        "trial",
+        "ok",
+        "bytes",
+        "elapsed_s",
+        "throughput_mbps",
+        "sha256",
+        "error",
+    ]
+    with open(path, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in results:
+            writer.writerow({field: row.get(field, "") for field in fieldnames})
+
+
 def build_report(results: list[dict], meta: dict, methods: list[str], urls: list[str]) -> str:
     lines: list[str] = []
     lines.append("# Slipstream Benchmark Report")
@@ -136,28 +187,54 @@ def build_report(results: list[dict], meta: dict, methods: list[str], urls: list
     lines.append(f"- Coordinator: `{meta['coordinator']}`")
     lines.append("")
 
-    lines.append("## Summary: median throughput")
+    lines.append("## Summary")
     lines.append("")
-    header = ["URL"] + [f"{m} (Mbps)" for m in methods] + ["Speedup vs curl"]
+    header = [
+        "URL",
+        "Method",
+        "Size",
+        "Median Mbps",
+        "Mean Mbps",
+        "Min-Max",
+        "Std dev",
+        "CV",
+        "Failures",
+        "Median elapsed",
+        "Speedup vs curl",
+        "Median time saved",
+    ]
     lines.append("| " + " | ".join(header) + " |")
     lines.append("| " + " | ".join(["---"] * len(header)) + " |")
     for url in urls:
-        row = [f"`{url_short(url)}`"]
-        medians = {}
+        summaries = {method: summarize_trials(results, url, method) for method in methods}
+        curl = summaries.get("curl", {})
         for method in methods:
-            subset = [r for r in results if r["url"] == url and r["method"] == method and r["ok"]]
-            if not subset:
-                row.append("—")
-                medians[method] = None
+            summary = summaries[method]
+            row = [f"`{url_short(url)}`", f"`{method}`"]
+            if not summary["ok"]:
+                row.extend(["—", "—", "—", "—", "—", "—", str(summary["failed"]), "—", "n/a", "n/a"])
             else:
-                m = median(r["throughput_mbps"] for r in subset)
-                row.append(f"{m:.1f}")
-                medians[method] = m
-        if medians.get("curl") and medians.get("slipstream"):
-            row.append(f"**{medians['slipstream'] / medians['curl']:.2f}x**")
-        else:
-            row.append("n/a")
-        lines.append("| " + " | ".join(row) + " |")
+                speedup = "n/a"
+                saved = "n/a"
+                if curl.get("ok") and method != "curl":
+                    speedup = f"{summary['median_mbps'] / curl['median_mbps']:.2f}x"
+                    saved_s = curl["median_elapsed_s"] - summary["median_elapsed_s"]
+                    saved = f"{saved_s:.2f}s"
+                row.extend(
+                    [
+                        f"{summary['bytes']:,}",
+                        f"{summary['median_mbps']:.2f}",
+                        f"{summary['mean_mbps']:.2f}",
+                        f"{summary['min_mbps']:.2f}-{summary['max_mbps']:.2f}",
+                        f"{summary['stdev_mbps']:.2f}",
+                        f"{summary['cv']:.3f}",
+                        str(summary["failed"]),
+                        f"{summary['median_elapsed_s']:.2f}s",
+                        speedup,
+                        saved,
+                    ]
+                )
+            lines.append("| " + " | ".join(row) + " |")
     lines.append("")
 
     lines.append("## Integrity check")
@@ -204,10 +281,11 @@ def build_report(results: list[dict], meta: dict, methods: list[str], urls: list
     lines.append("")
     lines.append("- `curl`: single TCP connection, direct from client to source.")
     lines.append("- `aria2c` (if tested): 16 parallel range connections, all from client IP.")
-    lines.append("- `slipstream`: ranged fetches fanned across helper nodes listed in the coordinator.")
+    lines.append("- `slipstream`: adaptive ranged fetches across direct and helper lanes selected by the client.")
     lines.append("- Each trial downloads the file to a temp path and computes SHA-256.")
     lines.append("- Throughput = bytes × 8 / elapsed / 1e6, reported in Mbps.")
-    lines.append("- Reported summary uses the **median** across trials.")
+    lines.append("- Summary reports median, mean, min, max, standard deviation, coefficient of variation, and failed trial count.")
+    lines.append("- A CSV sidecar is written next to this markdown report for charting.")
     lines.append("")
     lines.append("Caveats:")
     lines.append("- Network conditions vary across trials; run more trials for tighter bounds.")
@@ -291,11 +369,14 @@ def main() -> int:
 
     json_path = out_base.with_suffix(".json")
     md_path = out_base.with_suffix(".md")
+    csv_path = out_base.with_suffix(".csv")
     json_path.write_text(json.dumps({"meta": meta, "results": results}, indent=2))
     md_path.write_text(build_report(results, meta, methods, args.urls))
+    write_csv(results, csv_path)
 
     print(f"\nwrote {md_path}")
     print(f"wrote {json_path}")
+    print(f"wrote {csv_path}")
     return 0
 
 

@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="" xml:lang="">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <meta name="author" content="Tobias Lafleur" />
+  <meta name="dcterms.date" content="2026-04-21" />
+  <title>Slipstream: Roadmap to an Adaptive Overlay Fetcher</title>
+  <style>
+    html {
+      line-height: 1.5;
+      font-family: Georgia, serif;
+      font-size: 20px;
+      color: #1a1a1a;
+      background-color: #fdfdfd;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 36em;
+      padding-left: 50px;
+      padding-right: 50px;
+      padding-top: 50px;
+      padding-bottom: 50px;
+      hyphens: auto;
+      word-wrap: break-word;
+      text-rendering: optimizeLegibility;
+      font-kerning: normal;
+    }
+    @media (max-width: 600px) {
+      body {
+        font-size: 0.9em;
+        padding: 1em;
+      }
+    }
+    @media print {
+      body {
+        background-color: transparent;
+        color: black;
+        font-size: 12pt;
+      }
+      p, h2, h3 {
+        orphans: 3;
+        widows: 3;
+      }
+      h2, h3, h4 {
+        page-break-after: avoid;
+      }
+    }
+    p {
+      margin: 1em 0;
+    }
+    a {
+      color: #1a1a1a;
+    }
+    a:visited {
+      color: #1a1a1a;
+    }
+    img {
+      max-width: 100%;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      margin-top: 1.4em;
+    }
+    h5, h6 {
+      font-size: 1em;
+      font-style: italic;
+    }
+    h6 {
+      font-weight: normal;
+    }
+    ol, ul {
+      padding-left: 1.7em;
+      margin-top: 1em;
+    }
+    li > ol, li > ul {
+      margin-top: 0;
+    }
+    blockquote {
+      margin: 1em 0 1em 1.7em;
+      padding-left: 1em;
+      border-left: 2px solid #e6e6e6;
+      color: #606060;
+    }
+    code {
+      font-family: Menlo, Monaco, 'Lucida Console', Consolas, monospace;
+      font-size: 85%;
+      margin: 0;
+    }
+    pre {
+      margin: 1em 0;
+      overflow: auto;
+    }
+    pre code {
+      padding: 0;
+      overflow: visible;
+    }
+    .sourceCode {
+     background-color: transparent;
+     overflow: visible;
+    }
+    hr {
+      background-color: #1a1a1a;
+      border: none;
+      height: 1px;
+      margin: 1em 0;
+    }
+    table {
+      margin: 1em 0;
+      border-collapse: collapse;
+      width: 100%;
+      overflow-x: auto;
+      display: block;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    table caption {
+      margin-bottom: 0.75em;
+    }
+    tbody {
+      margin-top: 0.5em;
+      border-top: 1px solid #1a1a1a;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    th {
+      border-top: 1px solid #1a1a1a;
+      padding: 0.25em 0.5em 0.25em 0.5em;
+    }
+    td {
+      padding: 0.125em 0.5em 0.25em 0.5em;
+    }
+    header {
+      margin-bottom: 4em;
+      text-align: center;
+    }
+    #TOC li {
+      list-style: none;
+    }
+    #TOC a:not(:hover) {
+      text-decoration: none;
+    }
+    code{white-space: pre-wrap;}
+    span.smallcaps{font-variant: small-caps;}
+    span.underline{text-decoration: underline;}
+    div.column{display: inline-block; vertical-align: top; width: 50%;}
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    ul.task-list{list-style: none;}
+    pre > code.sourceCode { white-space: pre; position: relative; }
+    pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+    pre > code.sourceCode > span:empty { height: 1.2em; }
+    .sourceCode { overflow: visible; }
+    code.sourceCode > span { color: inherit; text-decoration: inherit; }
+    div.sourceCode { margin: 1em 0; }
+    pre.sourceCode { margin: 0; }
+    @media screen {
+    div.sourceCode { overflow: auto; }
+    }
+    @media print {
+    pre > code.sourceCode { white-space: pre-wrap; }
+    pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+    }
+    pre.numberSource code
+      { counter-reset: source-line 0; }
+    pre.numberSource code > span
+      { position: relative; left: -4em; counter-increment: source-line; }
+    pre.numberSource code > span > a:first-child::before
+      { content: counter(source-line);
+        position: relative; left: -1em; text-align: right; vertical-align: baseline;
+        border: none; display: inline-block;
+        -webkit-touch-callout: none; -webkit-user-select: none;
+        -khtml-user-select: none; -moz-user-select: none;
+        -ms-user-select: none; user-select: none;
+        padding: 0 4px; width: 4em;
+        color: #aaaaaa;
+      }
+    pre.numberSource { margin-left: 3em; border-left: 1px solid #aaaaaa;  padding-left: 4px; }
+    div.sourceCode
+      {   }
+    @media screen {
+    pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+    }
+    code span.al { color: #ff0000; font-weight: bold; } /* Alert */
+    code span.an { color: #60a0b0; font-weight: bold; font-style: italic; } /* Annotation */
+    code span.at { color: #7d9029; } /* Attribute */
+    code span.bn { color: #40a070; } /* BaseN */
+    code span.bu { } /* BuiltIn */
+    code span.cf { color: #007020; font-weight: bold; } /* ControlFlow */
+    code span.ch { color: #4070a0; } /* Char */
+    code span.cn { color: #880000; } /* Constant */
+    code span.co { color: #60a0b0; font-style: italic; } /* Comment */
+    code span.cv { color: #60a0b0; font-weight: bold; font-style: italic; } /* CommentVar */
+    code span.do { color: #ba2121; font-style: italic; } /* Documentation */
+    code span.dt { color: #902000; } /* DataType */
+    code span.dv { color: #40a070; } /* DecVal */
+    code span.er { color: #ff0000; font-weight: bold; } /* Error */
+    code span.ex { } /* Extension */
+    code span.fl { color: #40a070; } /* Float */
+    code span.fu { color: #06287e; } /* Function */
+    code span.im { } /* Import */
+    code span.in { color: #60a0b0; font-weight: bold; font-style: italic; } /* Information */
+    code span.kw { color: #007020; font-weight: bold; } /* Keyword */
+    code span.op { color: #666666; } /* Operator */
+    code span.ot { color: #007020; } /* Other */
+    code span.pp { color: #bc7a00; } /* Preprocessor */
+    code span.sc { color: #4070a0; } /* SpecialChar */
+    code span.ss { color: #bb6688; } /* SpecialString */
+    code span.st { color: #4070a0; } /* String */
+    code span.va { color: #19177c; } /* Variable */
+    code span.vs { color: #4070a0; } /* VerbatimString */
+    code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+  <!--[if lt IE 9]>
+    <script src="//cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv-printshiv.min.js"></script>
+  <![endif]-->
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Slipstream: Roadmap to an Adaptive Overlay Fetcher</h1>
+<p class="author">Tobias Lafleur</p>
+<p class="date">2026-04-21</p>
+</header>
+<h1 id="slipstream-roadmap-to-an-adaptive-overlay-fetcher">Slipstream: Roadmap to an Adaptive Overlay Fetcher</h1>
+<h2 id="executive-summary">Executive Summary</h2>
+<p>Slipstream already proves the core mechanism: for large files from distant, non-CDN sources, geographically placed helpers can deliver meaningfully higher throughput than a single direct <code>curl</code> connection.</p>
+<p>The strongest current benchmark is the 3.4 GB Ubuntu ISO from RIKEN Japan to a Montreal client:</p>
+<table>
+<thead>
+<tr class="header">
+<th>Method</th>
+<th style="text-align: right;">Median throughput</th>
+<th style="text-align: right;">Trial range</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>curl</code></td>
+<td style="text-align: right;">48.92 Mbps</td>
+<td style="text-align: right;">48.24-57.48 Mbps</td>
+</tr>
+<tr class="even">
+<td><code>slipstream</code></td>
+<td style="text-align: right;">102.44 Mbps</td>
+<td style="text-align: right;">97.36-102.83 Mbps</td>
+</tr>
+</tbody>
+</table>
+<p>That is a 2.09x median speedup with matching SHA-256 output across all trials. The result is strong because the file is large enough that setup overhead is amortized, and the direct single-flow path leaves unused local downlink capacity.</p>
+<p>The next version should not be positioned as only a download accelerator. The stronger product is:</p>
+<blockquote>
+<p>A measurement-driven overlay fetcher that automatically chooses the fastest safe lane per file or chunk: direct, helper relay, or cached helper.</p>
+</blockquote>
+<p>This changes Slipstream from a tool that sometimes beats <code>curl</code> into a system that decides when to use <code>curl</code>, when to use helpers, and when to combine both.</p>
+<h2 id="what-works-today">What Works Today</h2>
+<p>The current implementation has several important properties already in place:</p>
+<ul>
+<li>A CLI client that downloads byte ranges and writes them safely by offset.</li>
+<li>A helper service that streams exact source byte ranges.</li>
+<li>A coordinator that returns available helpers.</li>
+<li>Atomic <code>.part</code> output handling.</li>
+<li>SHA-256 benchmark verification.</li>
+<li>SSRF protections on helpers.</li>
+<li>Adaptive chunking and queue-based chunk assignment.</li>
+<li>Retry of failed chunks on another helper.</li>
+<li>Optional helper probing and helper scoring.</li>
+</ul>
+<p>The 3.4 GB RIKEN result shows that the core system can turn a roughly 49 Mbps direct path into a roughly 102 Mbps effective path with three helpers.</p>
+<h2 id="what-does-not-work-reliably-yet">What Does Not Work Reliably Yet</h2>
+<p>Slipstream is not universally faster. The benchmark results show four distinct classes of behavior:</p>
+<table>
+<colgroup>
+<col style="width: 33%" />
+<col style="width: 33%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Source type</th>
+<th>Observed result</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Large distant non-CDN file</td>
+<td>Slipstream wins strongly</td>
+<td>Helper parallelism fills unused downlink capacity</td>
+</tr>
+<tr class="even">
+<td>CDN-fronted source</td>
+<td>Slipstream loses or ties</td>
+<td>Direct <code>curl</code> already uses a nearby optimized edge</td>
+</tr>
+<tr class="odd">
+<td>Source with cloud IP distrust</td>
+<td>Mixed results or failures</td>
+<td>Helpers may be throttled or blocked</td>
+</tr>
+<tr class="even">
+<td>Small files</td>
+<td>Overhead dominates</td>
+<td>Probes, setup, and range requests cost too much</td>
+</tr>
+</tbody>
+</table>
+<p>The current implementation still has these product limitations:</p>
+<ul>
+<li>Direct <code>curl</code> is not part of the chunk scheduler.</li>
+<li>Helpers do not cache chunks.</li>
+<li>Helper selection is local and per-run, not based on long-lived telemetry.</li>
+<li>Benchmark reporting hides too much variance.</li>
+<li>Downloads are not resumable across process restarts.</li>
+<li>The system does not know when to bypass itself.</li>
+<li>Helper region diversity is limited.</li>
+</ul>
+<h2 id="the-perfect-version">The Perfect Version</h2>
+<p>The ideal Slipstream is an adaptive fetch engine with multiple lanes:</p>
+<pre class="text"><code>client
+  |-- direct source/CDN lane
+  |-- helper relay lane A
+  |-- helper relay lane B
+  |-- cached helper lane C</code></pre>
+<p>For each URL, the client should measure available lanes, choose a strategy, and schedule chunks across the best lanes. The key idea is that helpers are not a replacement for direct download. They are additional lanes. If the direct path is already best, the system should use it.</p>
+<p>The perfect version makes these decisions automatically:</p>
+<ul>
+<li>For CDN-fronted files: use direct path, or direct plus only helpers that prove faster.</li>
+<li>For far non-CDN files: use helpers near the origin.</li>
+<li>For unstable helpers: route around failures.</li>
+<li>For repeated public files: serve chunks from helper cache.</li>
+<li>For small files: skip helper relay unless latency probes prove an overlay path is faster.</li>
+<li>For large files: maximize sustained throughput with chunk scheduling.</li>
+</ul>
+<h2 id="major-changes-needed">Major Changes Needed</h2>
+<h3 id="add-direct-path-as-a-worker">1. Add Direct Path as a Worker</h3>
+<p>Today, Slipstream compares <code>curl</code> and helpers outside the scheduler. The next version should include direct source fetching as another worker lane.</p>
+<pre class="text"><code>worker 1: direct client -&gt; source
+worker 2: helper A -&gt; source -&gt; client
+worker 3: helper B -&gt; source -&gt; client
+worker 4: helper C -&gt; source -&gt; client</code></pre>
+<p>This fixes the CDN problem. If a nearby CDN edge is fastest, the direct worker will win chunks naturally. If helpers are faster, they will win chunks. The user does not need to know which case they are in.</p>
+<p>Required changes:</p>
+<ul>
+<li>Implement direct ranged GET worker in the same scheduler as helper workers.</li>
+<li>Let all workers pull chunks from the same queue.</li>
+<li>Track per-worker throughput and error rates.</li>
+<li>Allow slow workers to receive fewer chunks over time.</li>
+<li>Disable helpers automatically if direct is clearly saturating the connection.</li>
+</ul>
+<h3 id="use-adaptive-chunk-scheduling">2. Use Adaptive Chunk Scheduling</h3>
+<p>Chunk size should not be as small as possible. Small chunks increase request overhead, TLS setup, slow-start cost, helper CPU overhead, and source abuse signals. Large chunks improve throughput but reduce load balancing.</p>
+<p>The right design is adaptive:</p>
+<ul>
+<li>Start with a conservative chunk size based on file size and helper count.</li>
+<li>Measure chunk completion times per worker.</li>
+<li>Increase chunk size when throughput is stable.</li>
+<li>Decrease chunk size when tail latency or failure rate rises.</li>
+<li>Keep chunks large enough to last multiple seconds on long-haul links.</li>
+</ul>
+<p>For the current RIKEN ISO result, large chunks are clearly better. The 134 MB test was sensitive to chunk overhead; the 3.4 GB test amortized that overhead and produced the strongest result.</p>
+<h3 id="add-helper-cache">3. Add Helper Cache</h3>
+<p>The biggest product upgrade is helper-side caching for public, immutable chunks.</p>
+<p>First request:</p>
+<pre class="text"><code>helper -&gt; origin
+helper -&gt; client
+helper stores chunk</code></pre>
+<p>Later request:</p>
+<pre class="text"><code>helper cache -&gt; client</code></pre>
+<p>This turns Slipstream from a relay into a small overlay CDN for public files.</p>
+<p>Required changes:</p>
+<ul>
+<li>Cache by content identity, not just URL.</li>
+<li>Respect <code>Cache-Control</code>, <code>ETag</code>, <code>Last-Modified</code>, and URL signatures.</li>
+<li>Store chunk metadata: URL, range, size, validation headers, SHA-256.</li>
+<li>Evict by size, age, and popularity.</li>
+<li>Prevent cache poisoning through content hash validation.</li>
+<li>Let the client ask helpers whether a range is already cached.</li>
+</ul>
+<p>Caching is where the product becomes much more useful for repeated downloads of ISOs, model weights, datasets, public archives, and game assets.</p>
+<h3 id="add-real-path-scoring">4. Add Real Path Scoring</h3>
+<p>The scheduler should select lanes using actual measurements, not static rules.</p>
+<p>Useful signals:</p>
+<ul>
+<li>Client to source TTFB and throughput.</li>
+<li>Client to helper RTT.</li>
+<li>Helper to source TTFB.</li>
+<li>Helper to source throughput.</li>
+<li>Full relay throughput from helper to client.</li>
+<li>Recent failure rate.</li>
+<li>Recent chunk completion time.</li>
+<li>Whether the helper already has the chunk cached.</li>
+</ul>
+<p>For large files, throughput should dominate. For small files, latency should dominate. A simple scoring model:</p>
+<pre class="text"><code>large_file_score = relay_mbps * reliability_factor - retry_penalty
+small_file_score = -(client_to_helper_rtt + helper_to_origin_ttfb)
+cached_score = cache_hit_mbps * reliability_factor</code></pre>
+<p>The system should continuously update scores while a download is running.</p>
+<h3 id="add-auto-bypass">5. Add Auto-Bypass</h3>
+<p>Slipstream should not always use helpers. It should quickly decide whether it is worth using itself.</p>
+<p>Example logic:</p>
+<pre class="text"><code>if file_size &lt; small_file_threshold:
+    use direct unless overlay latency is clearly better
+
+if direct probe saturates local downlink:
+    use direct only
+
+if helper probes are slower than direct:
+    use direct only
+
+if helpers are faster or more reliable:
+    use direct + helpers, or helpers only</code></pre>
+<p>This changes the user experience from “try Slipstream and hope” to “Slipstream chooses the fastest safe path.”</p>
+<h3 id="add-resumable-downloads">6. Add Resumable Downloads</h3>
+<p>The current <code>.part</code> file handling protects correctness, but failed downloads do not resume later. The next version should persist a manifest:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode json"><code class="sourceCode json"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;url&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">,</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;size&quot;</span><span class="fu">:</span> <span class="dv">3405469696</span><span class="fu">,</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;chunks&quot;</span><span class="fu">:</span> <span class="ot">[</span></span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="dv">0</span><span class="fu">,</span> <span class="dt">&quot;end&quot;</span><span class="fu">:</span> <span class="dv">134217727</span><span class="fu">,</span> <span class="dt">&quot;status&quot;</span><span class="fu">:</span> <span class="st">&quot;done&quot;</span><span class="fu">,</span> <span class="dt">&quot;sha256&quot;</span><span class="fu">:</span> <span class="st">&quot;...&quot;</span><span class="fu">}</span><span class="ot">,</span></span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a>    <span class="fu">{</span><span class="dt">&quot;start&quot;</span><span class="fu">:</span> <span class="dv">134217728</span><span class="fu">,</span> <span class="dt">&quot;end&quot;</span><span class="fu">:</span> <span class="dv">268435455</span><span class="fu">,</span> <span class="dt">&quot;status&quot;</span><span class="fu">:</span> <span class="st">&quot;pending&quot;</span><span class="fu">}</span></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a>  <span class="ot">]</span></span>
+<span id="cb7-8"><a href="#cb7-8" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div>
+<p>Required changes:</p>
+<ul>
+<li>Persist chunk completion state.</li>
+<li>Verify completed chunks before trusting them.</li>
+<li>Resume pending or failed chunks.</li>
+<li>Support interrupted downloads cleanly.</li>
+</ul>
+<h3 id="improve-benchmark-reporting">7. Improve Benchmark Reporting</h3>
+<p>The benchmark report should show more than median throughput. Median is useful, but it can hide bimodal behavior.</p>
+<p>Add:</p>
+<ul>
+<li>Mean throughput.</li>
+<li>Min and max.</li>
+<li>Standard deviation.</li>
+<li>Failed trial count.</li>
+<li>Per-trial elapsed time.</li>
+<li>Coefficient of variation.</li>
+<li>Optional chart-friendly CSV export.</li>
+<li>Source file size.</li>
+<li>Effective wall-clock saved.</li>
+</ul>
+<p>The 3.4 GB RIKEN benchmark is compelling because raw trials are stable. The report should make that obvious.</p>
+<h3 id="add-better-coordinator-intelligence">8. Add Better Coordinator Intelligence</h3>
+<p>The coordinator should eventually do more than return a static helper list.</p>
+<p>Future coordinator responsibilities:</p>
+<ul>
+<li>Track helper region, provider, and health.</li>
+<li>Track rolling client-to-helper and helper-to-origin performance.</li>
+<li>Group helpers by geography and network.</li>
+<li>Avoid helpers with recent source-specific failures.</li>
+<li>Return a ranked candidate set, not just all helpers.</li>
+<li>Avoid cloud IPs known to be blocked by specific sources.</li>
+</ul>
+<p>The client should still verify performance locally, because internet routing changes quickly.</p>
+<h2 id="what-changes-for-users">What Changes for Users</h2>
+<p>Current Slipstream:</p>
+<pre class="text"><code>User guesses whether helpers will help.
+Slipstream downloads through helpers.
+Sometimes it wins, sometimes direct curl was better.</code></pre>
+<p>Perfect Slipstream:</p>
+<pre class="text"><code>User runs one command.
+Slipstream probes direct and helper lanes.
+Slipstream picks direct, helper, cached helper, or hybrid mode.
+Slow lanes get fewer chunks.
+Failed chunks retry elsewhere.
+Small files bypass helper overhead.
+Large files fill the available downlink.</code></pre>
+<p>The user no longer needs to understand CDN-fronted sources, per-IP caps, long-haul routing, or chunk size tuning.</p>
+<h2 id="implementation-plan">Implementation Plan</h2>
+<h3 id="phase-1-hybrid-direct-worker">Phase 1: Hybrid Direct Worker</h3>
+<ul>
+<li>Add direct ranged GET worker.</li>
+<li>Put direct and helper workers into the same scheduler.</li>
+<li>Track per-worker throughput.</li>
+<li>Add auto-bypass if direct dominates.</li>
+</ul>
+<p>Expected result: CDN-fronted sources stop being a failure mode.</p>
+<h3 id="phase-2-smarter-scheduler">Phase 2: Smarter Scheduler</h3>
+<ul>
+<li>Add adaptive chunk sizing.</li>
+<li>Add per-worker moving averages.</li>
+<li>Assign chunks based on measured speed and reliability.</li>
+<li>Keep large chunks for long-haul throughput.</li>
+</ul>
+<p>Expected result: less manual tuning, fewer tail stalls.</p>
+<h3 id="phase-3-cache">Phase 3: Cache</h3>
+<ul>
+<li>Add helper disk cache.</li>
+<li>Add cache lookup endpoint.</li>
+<li>Add cache validation.</li>
+<li>Add cache eviction policy.</li>
+</ul>
+<p>Expected result: repeated downloads become much faster, and Slipstream starts acting like a small overlay CDN.</p>
+<h3 id="phase-4-reporting-and-publishable-benchmarks">Phase 4: Reporting and Publishable Benchmarks</h3>
+<ul>
+<li>Add mean, median, min, max, standard deviation, and failure count.</li>
+<li>Add CSV export.</li>
+<li>Add a public benchmark matrix.</li>
+<li>Include positive and negative cases honestly.</li>
+</ul>
+<p>Expected result: stronger public credibility and easier debugging.</p>
+<h3 id="phase-5-coordinator-telemetry">Phase 5: Coordinator Telemetry</h3>
+<ul>
+<li>Helpers report health and recent performance.</li>
+<li>Coordinator returns ranked candidates.</li>
+<li>Client still performs final local validation.</li>
+</ul>
+<p>Expected result: helper selection improves as the network grows.</p>
+<h2 id="risks">Risks</h2>
+<ul>
+<li>Egress costs can become high with large files.</li>
+<li>Cloud helper IPs can be throttled or blocked.</li>
+<li>Caching public files introduces copyright and terms-of-service risk.</li>
+<li>Cache poisoning must be prevented with strong validation.</li>
+<li>Some sources do not support byte ranges.</li>
+<li>Some signed URLs expire or are not cacheable.</li>
+<li>“Perfect” routing is impossible because network conditions change constantly.</li>
+</ul>
+<p>The goal is not literal perfection. The goal is measurement-driven adaptation: use the best lane available right now, for this file, from this client.</p>
+<h2 id="recommended-positioning">Recommended Positioning</h2>
+<p>Do not claim “5-20x faster downloads” as the main message.</p>
+<p>Use this:</p>
+<blockquote>
+<p>Slipstream is an adaptive overlay fetcher for large files. It measures direct and helper paths, then fetches chunks through the fastest safe lanes. On a 3.4 GB Ubuntu ISO from RIKEN Japan to Montreal, three Sydney helpers delivered 102.4 Mbps median throughput versus 48.9 Mbps with curl, with identical SHA-256 output.</p>
+</blockquote>
+<p>That claim is specific, true, and defensible.</p>
+</body>
+</html>

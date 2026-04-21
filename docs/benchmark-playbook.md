@@ -147,6 +147,14 @@ slipstream https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar
 # should show download progress through your Tokyo helper
 ```
 
+By default, the client uses an adaptive chunk queue. It probes helpers when
+`--max-helpers` selects a subset of the coordinator list. To pin a benchmark to
+three helpers or a fixed chunk size:
+
+```bash
+slipstream "$URL" --max-helpers 3 --chunk-size 32m
+```
+
 If this works, you've proven the pipeline end-to-end. Now run the real benchmark.
 
 ---

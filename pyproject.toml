@@ -1,7 +1,7 @@
 [project]
 name = "slipstream"
 version = "0.1.0"
-description = "A download accelerator for the long internet"
+description = "An adaptive transfer optimizer for the long internet"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Tobias Lafleur" }]
@@ -15,8 +15,11 @@ dependencies = [
 
 [project.scripts]
 slipstream = "slipstream.client:main"
+slipstream-upload = "slipstream.client:upload_cli_main"
 slipstream-helper = "slipstream.helper:run"
 slipstream-coordinator = "slipstream.coordinator:run"
+slipstream-daemon = "slipstream.daemon:run"
+slipstream-receiver = "slipstream.receiver:run"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Slipstream Download Hook",
+  "version": "0.1.0",
+  "description": "Hands ordinary HTTP(S) browser downloads to the local Slipstream daemon.",
+  "permissions": ["downloads", "storage"],
+  "host_permissions": ["http://127.0.0.1:8765/*", "http://localhost:8765/*"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "action": {
+    "default_title": "Slipstream download hook"
+  }
+}
