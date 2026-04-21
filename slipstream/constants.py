@@ -28,12 +28,16 @@ FETCH_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
 DEFAULT_CHUNK_ATTEMPTS = 5
 DEFAULT_COORDINATOR = "http://localhost:8000"
 
-# Phase 2.1: when the direct path is already comfortably fast and the file is
-# not huge, probing remote helpers costs more than any plausible parallelism
-# gain. These thresholds gate an auto-mode shortcut that skips helper
-# discovery entirely below them.
+# Phase 2.1/2.4: when the direct path is already comfortably fast and the
+# file is not huge, probing remote helpers costs more than any plausible
+# parallelism gain. The floor was originally 50 Mbps, but with the Phase 2.4
+# prior-discounted signal (max(probe, prior * 0.8)) that threshold was
+# almost never crossed even on connections where direct was clearly fast
+# enough. 30 Mbps is conservative enough that below it helpers can still
+# plausibly add value (a 130 MB file at 30 Mbps is 35s, so a ~3s helper
+# probe pays for itself if helpers parallelize at all).
 SKIP_HELPERS_FILE_SIZE_CEILING = 100 * MIB
-SKIP_HELPERS_DIRECT_MBPS_FLOOR = 50.0
+SKIP_HELPERS_DIRECT_MBPS_FLOOR = 30.0
 # Below this chunk floor we refuse to split further even to enable more
 # parallelism; otherwise TLS setup overhead swamps the transfer.
 MIN_PARALLEL_CHUNK = 1 * MIB
