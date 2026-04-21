@@ -50,7 +50,8 @@ export SLIPSTREAM_TELEMETRY_FILE="$RUN/events.jsonl"
 export SLIPSTREAM_BILLING_LOG="$RUN/billing.jsonl"
 export SLIPSTREAM_TENANT_ID="local-stack-test"
 
-PORT=18081 slipstream-helper >"$RUN/helper.log" 2>&1 &
+# Helper must be allowed to fetch from loopback origin (SSRF policy).
+SLIPSTREAM_ALLOW_PRIVATE_TARGETS=1 PORT=18081 slipstream-helper >"$RUN/helper.log" 2>&1 &
 PID_H=$!
 SLIPSTREAM_HELPERS="$RUN/helpers.json" PORT=18080 slipstream-coordinator >"$RUN/coordinator.log" 2>&1 &
 PID_C=$!
