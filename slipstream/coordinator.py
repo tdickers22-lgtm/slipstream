@@ -24,7 +24,25 @@ app = FastAPI(title="Slipstream Coordinator", version="0.2.0")
 
 HELPERS_FILE = Path(os.environ.get("SLIPSTREAM_HELPERS", "helpers.json"))
 
+_HELPERS_CACHE: tuple[str | None, list[str]] = (None, [])
 _METADATA_CACHE: tuple[str, dict[str, dict]] = ("", {})
+
+
+def _helpers_cache_key() -> str | None:
+    """Cache key for the helpers list; None means skip cache (transient I/O error)."""
+    try:
+        resolved = str(HELPERS_FILE.resolve())
+        if not HELPERS_FILE.exists():
+            return f"missing:{resolved}"
+        return f"{resolved}:{HELPERS_FILE.stat().st_mtime_ns}"
+    except OSError:
+        return None
+
+
+def _invalidate_helpers_cache() -> None:
+    """Drop cached helpers so the next read hits disk (errors or bad content)."""
+    global _HELPERS_CACHE
+    _HELPERS_CACHE = (None, [])
 
 
 def _validate_helper(url: str) -> None:
@@ -36,14 +54,24 @@ def _validate_helper(url: str) -> None:
 
 
 def load_helpers() -> list[str]:
+    """Return helpers from ``helpers.json``, with mtime-based caching."""
+    global _HELPERS_CACHE
+    key = _helpers_cache_key()
+    if key is not None and key == _HELPERS_CACHE[0]:
+        return _HELPERS_CACHE[1]
+
     if not HELPERS_FILE.exists():
+        if key is not None:
+            _HELPERS_CACHE = (key, [])
         return []
     try:
         data = json.loads(HELPERS_FILE.read_text())
     except json.JSONDecodeError as e:
         log.error("helpers file %s is not valid JSON: %s", HELPERS_FILE, e)
+        _invalidate_helpers_cache()
         raise HTTPException(500, f"{HELPERS_FILE} is not valid JSON") from e
     if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+        _invalidate_helpers_cache()
         raise HTTPException(
             500, f"{HELPERS_FILE} must be a JSON array of URL strings"
         )
@@ -51,7 +79,10 @@ def load_helpers() -> list[str]:
         try:
             _validate_helper(url)
         except ValueError as e:
+            _invalidate_helpers_cache()
             raise HTTPException(500, str(e)) from e
+    if key is not None:
+        _HELPERS_CACHE = (key, data)
     return data
 
 

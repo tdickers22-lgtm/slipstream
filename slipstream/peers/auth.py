@@ -28,9 +28,6 @@ class PeerCredential:
     secret: str = ""
     name: str = ""
 
-    def secret_for_requests(self) -> str:
-        return self.secret or ""
-
 
 def load_credentials(path: Path | None = None) -> list[PeerCredential]:
     """Read the peers config file, if any. Returns ``[]`` on any read error."""

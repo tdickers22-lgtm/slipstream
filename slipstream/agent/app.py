@@ -193,7 +193,7 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
         def on_open_daemon(self, _sender: Any) -> None:
             subprocess.Popen(["open", f"{self.config.daemon_url}/docs"])
 
-        def on_toggle_planner(self, sender: Any) -> None:
+        def on_toggle_planner(self, _sender: Any) -> None:
             self.config.use_planner = not self.config.use_planner
             self.config.save()
             state = "ON" if self.config.use_planner else "OFF"
