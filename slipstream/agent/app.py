@@ -41,6 +41,14 @@ def _format_job(job: dict[str, Any]) -> str:
         return f"✓ {name}"
     if status == "failed":
         return f"✗ {name}"
+    if status == "cancelled":
+        return f"– {name}"
+    if status == "paused":
+        return f"Ⅱ {name}"
+    if status == "cancelling":
+        return f"… {name}"
+    if status == "pausing":
+        return f"… {name}"
     return f"? {name} ({status})"
 
 
@@ -77,6 +85,7 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
             self.menu = [
                 rumps.MenuItem("New download...", callback=self.on_new_download),
                 rumps.MenuItem("Paste URL from clipboard", callback=self.on_paste_url),
+                rumps.MenuItem("Discover Wi‑Fi helpers…", callback=self.on_discover_helpers),
                 None,
                 self._transfers_menu,
                 None,
@@ -193,6 +202,27 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
         def on_open_daemon(self, _sender: Any) -> None:
             subprocess.Popen(["open", f"{self.config.daemon_url}/docs"])
 
+        def on_discover_helpers(self, _sender: Any) -> None:
+            try:
+                raw = self.client.discover_peers(timeout_s=2.0)
+            except DaemonUnreachable as e:
+                rumps.alert("Daemon not reachable", f"Is slipstream-daemon running?\n\n{e}")
+                return
+            if not raw:
+                rumps.alert(
+                    "No helpers found",
+                    "No Slipstream peers on this LAN. On another device run the helper with "
+                    "SLIPSTREAM_PEER_ADVERTISE=1 (and install zeroconf for mDNS).",
+                )
+                return
+            lines = []
+            for p in raw[:16]:
+                u = p.get("url", "")
+                n = p.get("name") or ""
+                src = p.get("source") or ""
+                lines.append(f"{u}\n  {n or '(unnamed)'}  [{src}]")
+            rumps.alert("LAN helpers", "\n\n".join(lines))
+
         def on_toggle_planner(self, _sender: Any) -> None:
             self.config.use_planner = not self.config.use_planner
             self.config.save()
@@ -215,6 +245,20 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                 rumps.alert("Daemon not reachable", f"Is slipstream-daemon running?\n\n{e}")
 
         def _on_click_job(self, job: dict[str, Any]) -> None:
+            if job.get("status") == "running":
+                try:
+                    self.client.pause_download(job.get("id", ""))
+                    rumps.notification("Slipstream", "Transfer paused", job.get("url", "")[:80])
+                except DaemonUnreachable as e:
+                    rumps.alert("Daemon not reachable", str(e))
+                return
+            if job.get("status") == "paused":
+                try:
+                    self.client.resume_download(job.get("id", ""))
+                    rumps.notification("Slipstream", "Transfer resumed", job.get("url", "")[:80])
+                except DaemonUnreachable as e:
+                    rumps.alert("Daemon not reachable", str(e))
+                return
             if job.get("status") == "done":
                 _reveal_in_finder(job.get("output", ""))
 

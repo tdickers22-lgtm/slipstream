@@ -47,6 +47,20 @@ The current implementation has several important properties already in place:
 - Retry of failed chunks on another helper.
 - Optional helper probing and helper scoring.
 
+Implemented toward **§7 benchmark / reporting** and operator visibility: on
+successful transfers the CLI prints **wall-clock seconds for the data phase**
+(after probes and planner setup), optionally next to the planner’s **expected
+completion estimate** for comparison; `transfer.completed` telemetry includes
+**`wall_time_s`** and, when the planner ran, **`planner_expected_seconds`**.
+
+Implemented toward **§4.3 local peers**, **§4.4 coordinator intelligence**,
+**§4.6 upload planning**, and **§4.8/§4.9 hardening/instrumentation**:
+LAN peer UDP discovery and daemon pairing endpoints, optional helper
+advertisement, peer-backed upload relay discovery, helper-to-receiver upload
+probes, coordinator helper outcome ingestion/re-ranking, optional HMAC-signed
+resumable manifests, optional signed final receipts, and daemon cancellation
+hooks for native UI control.
+
 The 3.4 GB RIKEN result shows that the core system can turn a roughly 49 Mbps
 direct path into a roughly 102 Mbps effective path with three helpers.
 
@@ -383,4 +397,3 @@ Use this:
 > SHA-256 output.
 
 That claim is specific, true, and defensible.
-

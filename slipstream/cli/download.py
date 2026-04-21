@@ -15,6 +15,10 @@ from ..manifests.download import part_path_for
 from ..peers import PeerRegistry
 from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size, safe_filename
+from .jobs import jobs_cli_main
+from .peers import peer_cli_main
+from .receipts import receipts_cli_main
+from .shell import shell_cli_main
 from .upload import upload_cli_main
 
 
@@ -70,6 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="append JSONL planner/engine events to this file (env: SLIPSTREAM_TELEMETRY_FILE)",
     )
     p.add_argument(
+        "--receipt",
+        action="store_true",
+        default=os.environ.get("SLIPSTREAM_RECEIPTS", "").lower() in {"1", "true", "yes"},
+        help="write a final transfer receipt next to the artifact (env: SLIPSTREAM_RECEIPTS)",
+    )
+    p.add_argument(
         "--peer", action="append", default=[],
         help="LAN peer URL to use as a helper (repeatable); also env SLIPSTREAM_PEERS",
     )
@@ -79,6 +89,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] == "upload":
         upload_cli_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in {"peer", "peers"}:
+        peer_cli_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in {"job", "jobs"}:
+        jobs_cli_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] in {"receipt", "receipts"}:
+        receipts_cli_main(sys.argv[2:])
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "shell":
+        shell_cli_main(sys.argv[2:])
         return
 
     args = build_parser().parse_args()
@@ -100,6 +122,7 @@ def main() -> None:
                 args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
                 use_planner=args.planner,
                 peer_registry=registry if registry else None,
+                write_receipt=args.receipt,
             )
         )
     except KeyboardInterrupt:

@@ -17,6 +17,14 @@ def test_failed_job_uses_cross() -> None:
     assert _format_job({"status": "failed", "output": "/tmp/foo.iso"}) == "✗ foo.iso"
 
 
+def test_cancelled_job_uses_dash() -> None:
+    assert _format_job({"status": "cancelled", "output": "/tmp/foo.iso"}) == "– foo.iso"
+
+
+def test_paused_job_uses_pause_symbol() -> None:
+    assert _format_job({"status": "paused", "output": "/tmp/foo.iso"}) == "Ⅱ foo.iso"
+
+
 def test_unknown_status_falls_back_to_question_mark() -> None:
     label = _format_job({"status": "weird", "output": "/tmp/foo.iso"})
     assert label.startswith("?") and "weird" in label

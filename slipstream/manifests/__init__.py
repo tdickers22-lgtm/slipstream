@@ -9,6 +9,13 @@ from .download import (
     part_path_for,
     prepare_resume_state,
 )
+from .receipts import (
+    download_receipt_path,
+    upload_receipt_path,
+    verify_receipt,
+    write_download_receipt,
+    write_upload_receipt,
+)
 from .upload import (
     make_upload_manifest,
     mark_upload_chunk_done,
@@ -28,6 +35,11 @@ __all__ = [
     "part_path_for",
     "prepare_resume_state",
     "prepare_upload_resume_state",
+    "download_receipt_path",
+    "upload_receipt_path",
     "upload_manifest_is_compatible",
     "upload_manifest_path_for",
+    "write_download_receipt",
+    "write_upload_receipt",
+    "verify_receipt",
 ]

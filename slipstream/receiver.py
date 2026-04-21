@@ -65,6 +65,30 @@ async def options(name: str):
     )
 
 
+@app.post("/_slipstream/upload-probe")
+async def upload_probe(request: Request, bytes: int = 262144):
+    """Measure client-to-receiver upload throughput without mutating files."""
+    if bytes < 1:
+        raise HTTPException(400, "bytes must be >= 1")
+    received = 0
+    t0 = time.perf_counter()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        received += len(chunk)
+        if received > bytes:
+            raise HTTPException(400, f"probe body exceeded {bytes} bytes")
+    elapsed = time.perf_counter() - t0
+    if received != bytes:
+        raise HTTPException(400, f"probe short read: got {received} of {bytes} bytes")
+    return {
+        "status": "ok",
+        "bytes": received,
+        "elapsed_ms": round(elapsed * 1000, 3),
+        "throughput_mbps": round(received * 8 / elapsed / 1e6, 3) if elapsed > 0 else 0,
+    }
+
+
 @app.put("/{name:path}")
 async def put_upload(
     name: str,

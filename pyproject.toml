@@ -24,6 +24,7 @@ slipstream-agent = "slipstream.agent.app:main"
 
 [project.optional-dependencies]
 agent = ["rumps>=0.4"]
+lan = ["zeroconf>=0.132"]
 dev = ["pytest>=8"]
 
 [build-system]

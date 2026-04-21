@@ -15,6 +15,7 @@ import pytest
 from slipstream.chunking import build_chunks
 from slipstream.engine.download import download
 from slipstream.manifests.download import make_manifest, manifest_path_for, part_path_for
+from slipstream.manifests.receipts import download_receipt_path
 from slipstream.models import SourceInfo
 from slipstream.peers.auth import PeerCredential
 from slipstream.peers.registry import PeerRegistry
@@ -114,6 +115,48 @@ def test_mesh_with_lan_peer(
     priors_path: Path,
 ) -> None:
     _run(tmp_path, mode="hybrid", use_planner=True, peer=True)
+
+
+def test_mesh_download_writes_receipt(
+    tmp_path: Path,
+    priors_path: Path,
+) -> None:
+    payload = _payload()
+    out = tmp_path / "out.bin"
+    app = build_mesh_app(payload)
+    transport = httpx.ASGITransport(app=app)
+
+    async def go() -> int:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            follow_redirects=True,
+            timeout=30.0,
+        ) as client:
+            return await download(
+                "http://testserver/file",
+                out,
+                "http://testserver/coord",
+                "",
+                True,
+                "direct",
+                True,
+                0,
+                64 * 1024,
+                8192,
+                False,
+                True,
+                5,
+                use_planner=False,
+                peer_registry=PeerRegistry(),
+                http_client=client,
+                write_receipt=True,
+            )
+
+    assert asyncio.run(go()) == 0
+    receipt = download_receipt_path(out)
+    assert receipt.exists()
+    assert '"operation": "download"' in receipt.read_text()
 
 
 def test_mesh_resume_from_manifest(

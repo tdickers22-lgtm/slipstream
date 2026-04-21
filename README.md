@@ -117,9 +117,87 @@ One-time domain or subdomain setup: ~$10/year.
 
 Slipstream is still useful as a resumable-download CLI with LAN peer support even without any remote helpers. Install it on two or more devices on your network and use `--peer http://<lan-ip>:8001` to turn any idle device into a relay. Useful when the target device is on weak Wi-Fi but you have another machine on Ethernet.
 
+See [LAN helpers on the same Wi‑Fi](#lan-helpers-on-the-same-wi-fi-operator) for advertise/discover flows, mDNS, and pairing.
+
 ---
 
-For options A and B the helper-side setup below applies. For option C, skip to the [Usage](#usage) section.
+## LAN helpers on the same Wi‑Fi (operator)
+
+Goal: another laptop or desktop on your LAN runs `slipstream-helper`; your download machine finds it without hand-typing IPs, then you approve it once so it stays trusted.
+
+### On the helper machine (the “stronger” box)
+
+1. Install Slipstream and optional mDNS (recommended so peers show up without relying only on UDP broadcast):
+
+   ```bash
+   pip install -e ".[lan]"   # or: pip install slipstream zeroconf
+   ```
+
+2. Run the helper bound to your LAN address (not only `127.0.0.1`), with advertisement enabled:
+
+   ```bash
+   export SLIPSTREAM_PEER_ADVERTISE=1          # UDP broadcast on port 8787 (default)
+   export SLIPSTREAM_PEER_MDNS=1               # default; set to 0 to disable mDNS registration
+   export SLIPSTREAM_HELPER_HOST=192.168.1.42 # or your real LAN IP / hostname
+   export PORT=8001
+   export SLIPSTREAM_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   slipstream-helper
+   ```
+
+   Optional: set `SLIPSTREAM_HELPER_PUBLIC_URL=http://192.168.1.42:8001` if the auto-detected URL is wrong.
+
+3. Clients will hit `GET /health` on that URL. Use the same `SLIPSTREAM_SECRET` when pairing from clients that require auth.
+
+### On the download machine (your laptop)
+
+1. **Discover** (UDP + mDNS if `zeroconf` is installed):
+
+   ```bash
+   slipstream peers discover
+   ```
+
+2. **Pair** (health-check + save to `~/.slipstream/peers.json`):
+
+   ```bash
+   slipstream peers pair http://192.168.1.42:8001 --secret "$SLIPSTREAM_SECRET" --name "living-room-box"
+   ```
+
+   Or use the local daemon: `GET /peers/discover` and `POST /peers/pair` with the same JSON body. The macOS menubar agent (**Discover Wi‑Fi helpers…**) calls the same API.
+
+3. **Run transfers** with peers in the pool:
+
+   ```bash
+   slipstream "$URL" --planner --peer http://192.168.1.42:8001
+   ```
+
+   You can also set `SLIPSTREAM_PEERS` or edit `~/.slipstream/peers.json` instead of repeating `--peer`.
+
+### Environment reference (LAN + policy + tuning)
+
+| Variable | Role |
+| -------- | ---- |
+| `SLIPSTREAM_PEER_ADVERTISE` | `1` / `true`: helper answers UDP discovery and (with `zeroconf`) registers `_slipstream._tcp` mDNS. |
+| `SLIPSTREAM_PEER_MDNS` | `1` (default): register mDNS when advertising; set `0` to keep UDP-only. |
+| `SLIPSTREAM_PEER_DISCOVERY_PORT` | UDP port for broadcast discovery (default `8787`). |
+| `SLIPSTREAM_REQUIRE_HTTPS_HELPERS` | `1`: drop `http://` helper URLs from the coordinator list so relays use TLS only. |
+| `SLIPSTREAM_BIND_ADDRESSES` | Comma-separated local IPs — one **parallel direct lane** per address (multi‑WAN / multi‑NIC). When set, unbound direct probes are skipped for that run. |
+| `SLIPSTREAM_WHOLEFILE_GZIP` | `auto` / `on` / `off` — selective gzip for **whole-file** direct downloads only (sources without byte ranges). |
+| `SLIPSTREAM_COMPRESS_THRESHOLD` | `0.0`–`1.0` compressibility bar for `auto` whole-file gzip (default `0.12`). |
+
+### Finder / Explorer / desktop shortcuts
+
+Generate helper scripts and platform-specific setup steps:
+
+```bash
+slipstream shell install
+slipstream shell paths
+```
+
+On macOS this prints an Automator **Quick Action** recipe that runs the installed shell script against URLs (same daemon as the browser extension).
+
+---
+
+For options A and B the helper-side setup below applies. For option C only, you can skip the remote coordinator/VPS sections.
 
 ### 1. Generate a shared secret
 
@@ -239,6 +317,22 @@ slipstream "$URL" --planner --telemetry-file ~/.slipstream/events.jsonl
 # v2: add a LAN peer (repeatable, or set SLIPSTREAM_PEERS / ~/.slipstream/peers.json).
 slipstream "$URL" --planner --peer http://192.168.1.42:8001
 
+# Discover and approve LAN peers that advertise themselves.
+slipstream peers discover
+slipstream peers pair http://192.168.1.42:8001 --secret "$SLIPSTREAM_SECRET"
+
+# Install Finder / Explorer helper scripts (see LAN helpers section).
+slipstream shell install
+
+# Write a final receipt with artifact SHA-256, lane metrics, and optional HMAC signature.
+SLIPSTREAM_MANIFEST_KEY="$(openssl rand -base64 32)" slipstream "$URL" --receipt
+slipstream receipts verify ./downloaded-file.slipstream-receipt.json
+
+# Control daemon-managed transfers from the CLI.
+slipstream jobs list
+slipstream jobs pause <job-id>
+slipstream jobs resume <job-id>
+
 # Select the best N helpers after destination-specific probing. Probing runs
 # automatically when --max-helpers selects a subset of the coordinator list.
 slipstream "$URL" --max-helpers 3
@@ -275,6 +369,10 @@ slipstream upload large.bin https://uploads.example.com/large.bin
 # Force the optimized receiver-aware protocol.
 slipstream upload large.bin https://uploads.example.com/large.bin \
   --upload-protocol content-range --mode hybrid
+
+# Use a trusted LAN peer as an upload relay too.
+slipstream upload large.bin https://uploads.example.com/large.bin \
+  --planner --peer http://192.168.1.42:8001
 
 # Direct generic upload for a normal PUT endpoint or presigned URL.
 slipstream upload large.bin "$PRESIGNED_PUT_URL" --upload-protocol single-put
@@ -351,12 +449,12 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 
 - **Probes are TCP-slow-start-dominated on high-RTT links.** A 256 KB probe on a ~500 ms-RTT connection measures mostly the slow-start ramp, not steady state. v2 subtracts TTFB from probe Mbps and merges with post-transfer priors, but the *first* transfer to a new destination still lacks good data. The planner compensates by falling back to direct when signals are weak.
 - **Loopback peers don't add bandwidth, only cache.** A peer at `127.0.0.1` shares your device's uplink with the direct lane, so they compete. v2 detects loopback endpoints and excludes them from hybrid plans — they remain useful for serving cached chunks on repeat transfers. For actual parallelism on a LAN, the peer needs to be on a different device.
-- **Coordinator is still static.** Returns whatever is in `helpers.json` without region/ASN/route scoring. The client does per-transfer probing and selection. Full coordinator intelligence (Phase 3) is future work.
+- **Coordinator intelligence is still local-file based.** It can ingest helper outcomes and re-rank using route history, but it is not yet an ASN-aware managed fleet control plane.
 - **Browser hook is an unpacked extension.** Packaging/signing and Firefox/Safari variants are still future work.
 - **Non-range servers fall back to direct-only.** Helpers require byte ranges because chunk writes must be offset-safe.
 - **Optimized uploads require receiver support.** Generic one-shot upload URLs use direct single `PUT`; chunked upload requires a receiver that accepts `Content-Range`, such as the included `slipstream-receiver`.
 - **Cache policy is conservative.** Helpers avoid private, no-store, cookie-setting, and query-string URLs by default.
-- **Helper trust still matters.** Helpers see relayed bytes; LAN peer pairing currently uses the same `SLIPSTREAM_SECRET` mechanism as remote helpers. Signed manifests and encrypted relays are future work.
+- **Helper trust still matters.** Helpers see relayed bytes; LAN peer pairing uses the same `SLIPSTREAM_SECRET` mechanism as remote helpers when you set a secret. Resumable manifests and receipts can be HMAC-signed. For **TLS to remote helpers**, use HTTPS helper URLs and optionally `SLIPSTREAM_REQUIRE_HTTPS_HELPERS=1`. End-to-end payload encryption beyond TLS is not implemented.
 
 ## Roadmap
 
@@ -375,11 +473,19 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 - [x] **v2**: live replanner that retires straggler lanes mid-transfer
 - [x] **v2**: structured JSONL telemetry (`transfer.started`, `plan.selected`, `plan.replanned`, `transfer.completed`)
 - [x] **v2**: loopback-peer detection + exclusion from hybrid plans
-- [ ] mDNS auto-discovery + pairing UX for LAN peers
-- [ ] ASN-scored helper recommendations from the coordinator
-- [ ] Desktop agent (tray/menubar, transfer list, pause/resume, Finder integration)
-- [ ] Signed end-to-end manifests
-- [ ] End-to-end encrypted helper relays
+- [x] **v2**: UDP LAN peer discovery primitives + daemon pairing endpoint
+- [x] **v2**: coordinator route-history outcome ingestion and helper re-ranking
+- [x] **v2**: optional HMAC-signed resumable manifests (`SLIPSTREAM_MANIFEST_KEY`)
+- [x] **v2**: optional signed final transfer receipts (`--receipt`)
+- [x] **v2**: receiver-aware upload helper-to-target probes
+- [x] **v2**: daemon job cancellation hook for agent/native UI
+- [x] **v2**: multi-WAN parallel direct lanes (`SLIPSTREAM_BIND_ADDRESSES`)
+- [x] **v2**: selective whole-file gzip heuristic (`SLIPSTREAM_WHOLEFILE_GZIP`, range downloads unchanged)
+- [x] **v2**: mDNS (`_slipstream._tcp`) + UDP discovery merge; helper registration when `SLIPSTREAM_PEER_ADVERTISE=1`
+- [ ] ASN-aware managed helper recommendations from the coordinator
+- [x] **v2**: menubar “Discover Wi‑Fi helpers…”; `slipstream shell install` for Finder/Explorer-style shortcuts (pause/resume UI still basic)
+- [ ] Signed end-to-end release manifests
+- [ ] End-to-end encrypted helper relays (beyond TLS + `SLIPSTREAM_REQUIRE_HTTPS_HELPERS`)
 - [ ] Packaged Brave/Firefox/Safari browser extensions
 - [ ] Reciprocity protocol: users run helpers, earn credits toward pulls
 

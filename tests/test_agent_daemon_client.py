@@ -17,13 +17,16 @@ from fastapi.testclient import TestClient
 
 from slipstream.agent.daemon_client import DaemonClient, DaemonUnreachable
 from slipstream.daemon import app as daemon_app
+from slipstream.daemon import DownloadJob
 from slipstream.daemon import jobs as daemon_jobs
+from slipstream.daemon import job_tasks as daemon_job_tasks
 
 
 @pytest.fixture
 def client() -> DaemonClient:
     """A DaemonClient wired to the in-process daemon via TestClient."""
     daemon_jobs.clear()
+    daemon_job_tasks.clear()
     test_client = TestClient(daemon_app)
 
     def _get(url: str, **kwargs):
@@ -59,6 +62,79 @@ def test_create_download_accepts_valid_url(client: DaemonClient) -> None:
     job = client.create_download("https://example.com/big.bin", mode="direct", planner=True)
     assert job["operation"] == "download"
     assert job["status"] == "running"  # kicked off; not awaited
+
+
+def test_list_peers_returns_list(client: DaemonClient) -> None:
+    assert client.list_peers() == []
+
+
+def test_cancel_unknown_download_raises(client: DaemonClient) -> None:
+    with pytest.raises(DaemonUnreachable):
+        client.cancel_download("missing")
+
+
+def test_pause_resume_paused_job(client: DaemonClient) -> None:
+    daemon_jobs["j1"] = DownloadJob(
+        id="j1",
+        operation="download",
+        url="https://example.com/file.bin",
+        output="/tmp/file.bin",
+        status="paused",
+        started_at=1.0,
+        request={"url": "https://example.com/file.bin", "output": "/tmp/file.bin", "force": True},
+        error="paused",
+    )
+    resumed = client.resume_download("j1")
+    assert resumed["status"] == "running"
+    assert resumed["request"]["force"] is True
+
+
+def test_pause_download_posts() -> None:
+    called: dict = {}
+
+    def _post(url: str, **kwargs):
+        called["url"] = url
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, request=request, json={"id": "j1", "status": "pausing"})
+
+    with patch("slipstream.agent.daemon_client.httpx.post", side_effect=_post):
+        client = DaemonClient(base_url="http://daemon")
+        resp = client.pause_download("j1")
+
+    assert resp["status"] == "pausing"
+    assert called["url"] == "http://daemon/downloads/j1/pause"
+
+
+def test_create_upload_sends_planner_flag() -> None:
+    captured: dict = {}
+
+    def _post(url: str, **kwargs):
+        captured.update(kwargs.get("json") or {})
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, request=request, json={"operation": "upload"})
+
+    with patch("slipstream.agent.daemon_client.httpx.post", side_effect=_post):
+        client = DaemonClient(base_url="http://daemon")
+        resp = client.create_upload("/tmp/file.bin", "https://example.com/up", planner=False)
+
+    assert resp["operation"] == "upload"
+    assert captured["planner"] is False
+
+
+def test_add_peer_posts_payload() -> None:
+    captured: dict = {}
+
+    def _post(url: str, **kwargs):
+        captured.update(kwargs.get("json") or {})
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, request=request, json={"ok": True})
+
+    with patch("slipstream.agent.daemon_client.httpx.post", side_effect=_post):
+        client = DaemonClient(base_url="http://daemon")
+        resp = client.add_peer("http://192.168.1.10:8001", secret="s", name="laptop")
+
+    assert resp["ok"] is True
+    assert captured == {"url": "http://192.168.1.10:8001", "secret": "s", "name": "laptop"}
 
 
 def test_create_download_rejects_bad_mode(client: DaemonClient) -> None:

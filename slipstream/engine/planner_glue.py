@@ -8,6 +8,8 @@ import platform
 import uuid
 from pathlib import Path
 
+import httpx
+
 from ..models import Lane
 from ..planner import (
     DeviceContext,
@@ -23,11 +25,27 @@ from ..planner import (
 from ..telemetry import Event, EventKind, TelemetryEmitter, get_emitter
 
 
+def _cap_from_env(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
 def build_device_context() -> DeviceContext:
-    """Best-effort device snapshot for the planner."""
+    """Best-effort device snapshot for the planner.
+
+    Optional caps (Mbps) for steady-state clamping in :func:`estimate_plan`:
+    ``SLIPSTREAM_DOWNLINK_CAP_MBPS``, ``SLIPSTREAM_UPLINK_CAP_MBPS``.
+    """
     return DeviceContext(
         hostname=platform.node() or "unknown",
         os=platform.system().lower() or "unknown",
+        downlink_cap_mbps=_cap_from_env("SLIPSTREAM_DOWNLINK_CAP_MBPS"),
+        uplink_cap_mbps=_cap_from_env("SLIPSTREAM_UPLINK_CAP_MBPS"),
     )
 
 
@@ -43,6 +61,7 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                     probe_mbps=cap.throughput_mbps or 0.0,
                     score=0.0,
                     region=cap.tags[0] if cap.tags else None,
+                    local_bind=cap.local_bind,
                 )
             )
         elif cap.kind == LaneKind.REMOTE_HELPER:
@@ -124,6 +143,7 @@ def _lane_payload(lane: LaneCapability) -> dict:
         "endpoint": lane.endpoint,
         "throughput_mbps": lane.throughput_mbps,
         "rtt_ms": lane.rtt_ms,
+        "local_bind": lane.local_bind,
     }
 
 
@@ -200,7 +220,10 @@ def update_priors_from_lanes(
         mbps = engine_lane.non_cache_mbps
         if mbps <= 0:
             continue  # all cache, no honest signal to record
-        lane_id = "direct" if engine_lane.kind == "direct" else engine_lane.id
+        if engine_lane.kind == "direct":
+            lane_id = f"direct:{cap.local_bind}" if cap.local_bind else "direct"
+        else:
+            lane_id = engine_lane.id
         priors.update(destination_url, lane_id, mbps, cap.rtt_ms)
     priors.save()
 
@@ -208,3 +231,30 @@ def update_priors_from_lanes(
 def default_priors() -> PriorsStore:
     path = Path(os.environ.get("SLIPSTREAM_PRIORS", "~/.slipstream/priors.json")).expanduser()
     return PriorsStore(path=path)
+
+
+async def report_helper_outcomes(
+    client: httpx.AsyncClient,
+    coordinator: str,
+    destination_url: str,
+    lanes: list[Lane],
+) -> None:
+    """Best-effort helper outcome reporting for coordinator route history."""
+    if not coordinator:
+        return
+    endpoint = f"{coordinator.rstrip('/')}/helpers/outcomes"
+    for lane in lanes:
+        if lane.kind != "helper" or not lane.helper_url:
+            continue
+        mbps = lane.non_cache_mbps if lane.non_cache_mbps > 0 else lane.measured_mbps
+        payload = {
+            "url": lane.helper_url,
+            "success": lane.bytes_done > 0 and lane.errors == 0,
+            "destination": destination_url,
+            "mbps": mbps if mbps > 0 else None,
+            "error": f"{lane.errors} lane error(s)" if lane.errors else None,
+        }
+        try:
+            await client.post(endpoint, json=payload, timeout=5.0)
+        except httpx.HTTPError:
+            continue

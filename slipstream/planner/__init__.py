@@ -19,6 +19,7 @@ from .core import (
     horizon_for,
     peer_lane_from_probe,
     plan,
+    plan_upload,
 )
 from .models import (
     DeviceContext,
@@ -60,4 +61,5 @@ __all__ = [
     "horizon_for",
     "peer_lane_from_probe",
     "plan",
+    "plan_upload",
 ]

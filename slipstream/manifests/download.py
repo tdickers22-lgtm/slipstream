@@ -9,7 +9,8 @@ from pathlib import Path
 from ..constants import MANIFEST_VERSION
 from ..errors import DownloadError
 from ..models import Lane, RangeChunk, SourceInfo
-from ..utils import atomic_write_json, hash_file_range, utc_now
+from ..utils import hash_file_range, utc_now
+from .signing import atomic_write_manifest, verify_manifest_signature
 
 
 def part_path_for(output: Path) -> Path:
@@ -49,7 +50,8 @@ def make_manifest(source: SourceInfo, chunk_size: int, chunks: list[RangeChunk])
 def manifest_is_compatible(manifest: dict, source: SourceInfo) -> bool:
     """True when a stored manifest still matches ``source`` (url + size)."""
     return (
-        manifest.get("version") == MANIFEST_VERSION
+        verify_manifest_signature(manifest)
+        and manifest.get("version") == MANIFEST_VERSION
         and manifest.get("url") == source.final_url
         and manifest.get("size") == source.size
         and isinstance(manifest.get("chunks"), list)
@@ -109,7 +111,7 @@ def prepare_resume_state(
         manifest = make_manifest(source, chunk_size, requested_chunks)
         with open(tmp, "wb") as f:
             f.truncate(source.size)
-        atomic_write_json(manifest_path, manifest)
+        atomic_write_manifest(manifest_path, manifest)
     else:
         with open(tmp, "r+b") as f:
             f.truncate(source.size)
@@ -119,7 +121,7 @@ def prepare_resume_state(
         completed_bytes, invalidated = _revalidate_completed(manifest, tmp)
         if invalidated:
             manifest["updated_at"] = utc_now()
-            atomic_write_json(manifest_path, manifest)
+            atomic_write_manifest(manifest_path, manifest)
 
     pending = chunks_from_manifest(manifest, only_pending=True)
     return tmp, manifest_path, manifest, pending, completed_bytes, reused
@@ -168,4 +170,4 @@ async def mark_chunk_done(
                 item["completed_at"] = utc_now()
                 break
         manifest["updated_at"] = utc_now()
-        atomic_write_json(manifest_path, manifest)
+        atomic_write_manifest(manifest_path, manifest)

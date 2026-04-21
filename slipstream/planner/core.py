@@ -18,7 +18,26 @@ from ..constants import MIB
 from ..models import DirectProbe, HelperProbe
 from ..utils import helper_label
 
+from .models import (
+    DeviceContext,
+    Direction,
+    LaneCapability,
+    LaneKind,
+    PlanCandidate,
+    PlanEstimate,
+    TransferIntent,
+)
+from .objective import ObjectiveConfig, estimate_plan
+from .priors import PriorsStore
+
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
+
+
+def _reference_direct_for_filter(directs: list[LaneCapability]) -> LaneCapability | None:
+    """Pick a throughput reference for relay-vs-direct filtering."""
+    if not directs:
+        return None
+    return max(directs, key=lambda d: d.throughput_mbps or 0.0)
 
 
 def _is_loopback_endpoint(endpoint: str | None) -> bool:
@@ -39,16 +58,6 @@ def _is_loopback_endpoint(endpoint: str | None) -> bool:
     if host in _LOOPBACK_HOSTS:
         return True
     return host.startswith("127.") or host.startswith("169.254.")
-from .models import (
-    DeviceContext,
-    LaneCapability,
-    LaneKind,
-    PlanCandidate,
-    PlanEstimate,
-    TransferIntent,
-)
-from .objective import ObjectiveConfig, estimate_plan
-from .priors import PriorsStore
 
 TINY_BYTES = 16 * MIB
 MEDIUM_BYTES = 256 * MIB
@@ -103,14 +112,20 @@ def horizon_for(size_bytes: int) -> str:
 def direct_lane_from_probe(probe: DirectProbe | None) -> LaneCapability | None:
     if not probe or not probe.ok:
         return None
+    bind = probe.bind_address
+    label = f"direct@{bind}" if bind else "direct"
+    tags: tuple[str, ...] = ("direct",)
+    if bind:
+        tags = ("direct", "multi_wan", f"bind:{bind}")
     return LaneCapability(
         kind=LaneKind.DIRECT,
-        label="direct",
+        label=label,
         endpoint=None,
         throughput_mbps=probe.probe_mbps or None,
         rtt_ms=probe.first_byte_ms,
         trust_level="direct",
-        tags=("direct",),
+        tags=tags,
+        local_bind=bind,
     )
 
 
@@ -151,34 +166,114 @@ def plan(
     priors: PriorsStore | None = None,
     config: PlannerConfig | None = None,
     peer_probes: list[HelperProbe] | None = None,
+    extra_direct_probes: list[DirectProbe] | None = None,
 ) -> PlanningResult:
     """Pick the completion-time-minimizing plan for the given probes.
 
     ``peer_probes`` are HelperProbe objects produced by ``probe_peer(...)``
     via :meth:`TwoLegProbe.to_helper_probe`, so they carry the bottleneck-leg
     throughput already. They are modeled as LOCAL_PEER lanes.
+
+    ``extra_direct_probes`` adds additional direct legs (e.g. multi-WAN socket
+    binds); each becomes its own :class:`LaneKind.DIRECT` capability.
     """
     cfg = config or PlannerConfig()
-    direct = direct_lane_from_probe(direct_probe)
+    directs: list[LaneCapability] = []
+    for p in [direct_probe, *(extra_direct_probes or [])]:
+        if p is None:
+            continue
+        cap = direct_lane_from_probe(p)
+        if cap is not None:
+            directs.append(cap)
+
     helpers = [helper_lane_from_probe(p) for p in helper_probes if p.ok]
     peers = [peer_lane_from_probe(p) for p in (peer_probes or []) if p.ok]
 
     if priors is not None:
-        direct = _apply_prior(direct, intent.source_url, priors)
+        directs = [_apply_prior(d, intent.source_url, priors) for d in directs]
+        directs = [d for d in directs if d is not None]
         helpers = [_apply_prior(h, intent.source_url, priors) for h in helpers]
         peers = [_apply_prior(p, intent.source_url, priors) for p in peers]
 
     # Phase 2.3: drop relays that can't plausibly help. Skip the filter in
     # explicit "helpers" mode - user asked for helpers, honor that.
+    ref_direct = _reference_direct_for_filter(directs)
     if intent.mode in {"auto", "hybrid"}:
-        helpers = _filter_slow_relays(direct, helpers)
-        peers = _filter_slow_relays(direct, peers)
+        helpers = _filter_slow_relays(ref_direct, helpers)
+        peers = _filter_slow_relays(ref_direct, peers)
 
     size = intent.size_hint or 0
-    candidates = list(_generate_candidates(intent.mode, size, direct, helpers, peers, cfg))
+    candidates = list(_generate_candidates(intent.mode, size, directs, helpers, peers, cfg))
 
     estimates = tuple(
-        estimate_plan(c, size, device=device, config=cfg.objective) for c in candidates
+        estimate_plan(
+            c, size, device=device, config=cfg.objective, direction=intent.direction
+        )
+        for c in candidates
+    )
+    primary = directs[0] if directs else None
+    chosen = _select(estimates, primary, cfg)
+    return PlanningResult(chosen=chosen, candidates=estimates, horizon=horizon_for(size))
+
+
+def plan_upload(
+    intent: TransferIntent,
+    helper_probes: list[HelperProbe],
+    direct_probe: DirectProbe | None = None,
+    device: DeviceContext | None = None,
+    priors: PriorsStore | None = None,
+    config: PlannerConfig | None = None,
+) -> PlanningResult:
+    """Pick a completion-time-minimizing plan for chunked uploads (client → target).
+
+    When available, ``direct_probe`` measures the target receiver's
+    non-mutating upload probe endpoint. Without it, the planner falls back to
+    persisted priors, an explicit device uplink cap, or conservative unknowns.
+    Helpers come from :func:`select_upload_helpers`.
+    """
+    if intent.direction != Direction.UPLOAD:
+        raise ValueError("plan_upload requires TransferIntent.direction == UPLOAD")
+    cfg = config or PlannerConfig()
+    direct = direct_lane_from_probe(direct_probe)
+    if direct is None:
+        direct = LaneCapability(
+            kind=LaneKind.DIRECT,
+            label="direct",
+            endpoint=None,
+            throughput_mbps=device.uplink_cap_mbps if device else None,
+            rtt_ms=None,
+            trust_level="direct",
+            tags=("upload", "direct"),
+            local_bind=None,
+        )
+    else:
+        direct = LaneCapability(
+            kind=direct.kind,
+            label=direct.label,
+            endpoint=direct.endpoint,
+            throughput_mbps=direct.throughput_mbps,
+            rtt_ms=direct.rtt_ms,
+            setup_cost_s=direct.setup_cost_s,
+            trust_level=direct.trust_level,
+            tags=("upload", "direct"),
+            local_bind=direct.local_bind,
+        )
+    helpers = [helper_lane_from_probe(p) for p in helper_probes if p.ok]
+    if priors is not None:
+        direct = _apply_prior(direct, intent.source_url, priors)
+        helpers = [_apply_prior(h, intent.source_url, priors) for h in helpers]
+
+    if intent.mode in {"auto", "hybrid"}:
+        helpers = _filter_slow_relays(direct, helpers)
+
+    size = intent.size_hint or 0
+    directs_u: list[LaneCapability] = [direct] if direct else []
+    candidates = list(_generate_candidates(intent.mode, size, directs_u, helpers, [], cfg))
+    estimates = tuple(
+        estimate_plan(
+            c, size, device=device, config=cfg.objective, direction=Direction.UPLOAD
+        )
+        for c in candidates
     )
     chosen = _select(estimates, direct, cfg)
     return PlanningResult(chosen=chosen, candidates=estimates, horizon=horizon_for(size))
@@ -197,7 +292,10 @@ def _apply_prior(
     """
     if lane is None:
         return None
-    lane_id = "direct" if lane.kind == LaneKind.DIRECT else f"helper:{lane.endpoint or lane.label}"
+    if lane.kind == LaneKind.DIRECT:
+        lane_id = f"direct:{lane.local_bind}" if lane.local_bind else "direct"
+    else:
+        lane_id = f"helper:{lane.endpoint or lane.label}"
     prior = priors.get(destination_url, lane_id)
     if prior is None:
         return lane
@@ -219,6 +317,7 @@ def _apply_prior(
         setup_cost_s=lane.setup_cost_s,
         trust_level=lane.trust_level,
         tags=lane.tags,
+        local_bind=lane.local_bind,
     )
 
 
@@ -250,7 +349,7 @@ def _filter_slow_relays(
 def _generate_candidates(
     mode: str,
     size: int,
-    direct: LaneCapability | None,
+    directs: list[LaneCapability],
     helpers: list[LaneCapability],
     peers: list[LaneCapability],
     cfg: PlannerConfig,
@@ -260,12 +359,20 @@ def _generate_candidates(
     Peers are treated as a first-class lane source: in ``helpers`` mode they
     are pooled with remote helpers; in ``auto``/``hybrid`` they join hybrid
     candidates and can stand alone.
+
+    ``directs`` may contain multiple :class:`LaneKind.DIRECT` capabilities
+    (multi-WAN); they are scheduled in parallel like multiple workers.
     """
     relays = [*helpers, *peers]
+    direct_tuple = tuple(directs)
 
     if mode == "direct":
-        if direct:
-            yield PlanCandidate(lanes=(direct,), rationale="direct mode")
+        if directs:
+            yield PlanCandidate(
+                lanes=direct_tuple,
+                rationale="direct mode"
+                + (" (multi-WAN)" if len(directs) > 1 else ""),
+            )
         return
     if mode == "helpers":
         if relays:
@@ -279,8 +386,11 @@ def _generate_candidates(
 
     # auto / hybrid: explore direct-only, each relay-solo, and hybrids.
     horizon = horizon_for(size)
-    if direct:
-        yield PlanCandidate(lanes=(direct,), rationale="direct only")
+    if directs:
+        yield PlanCandidate(
+            lanes=direct_tuple,
+            rationale="direct only" + (" (multi-WAN)" if len(directs) > 1 else ""),
+        )
 
     for relay in relays:
         yield PlanCandidate(lanes=(relay,), rationale=f"{relay.kind.value} solo: {relay.label}")
@@ -304,15 +414,15 @@ def _generate_candidates(
                     best_peer,
                     *[r for r in best_hybrid if r is not best_peer],
                 ][: cfg.max_hybrid_helpers]
-        if direct and best_hybrid:
+        if directs and best_hybrid:
             if horizon != "tiny":
                 yield PlanCandidate(
-                    lanes=(direct, *best_hybrid),
+                    lanes=(*directs, *best_hybrid),
                     rationale="hybrid: direct + top relays",
                 )
             if horizon == "large" and len(best_hybrid) >= 2:
                 yield PlanCandidate(
-                    lanes=(direct, *best_hybrid[:2]),
+                    lanes=(*directs, *best_hybrid[:2]),
                     rationale="hybrid: direct + top 2 relays",
                 )
         if best_hybrid:
@@ -380,7 +490,11 @@ def _select(
             best = helpers_only
 
     direct_only = next(
-        (e for e in estimates if len(e.plan.lanes) == 1 and e.plan.lanes[0].kind == LaneKind.DIRECT),
+        (
+            e
+            for e in estimates
+            if e.plan.lanes and all(lane.kind == LaneKind.DIRECT for lane in e.plan.lanes)
+        ),
         None,
     )
     if direct_only is None:

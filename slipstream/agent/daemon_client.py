@@ -48,6 +48,16 @@ class DaemonClient:
         downloads = data.get("downloads", [])
         return downloads if isinstance(downloads, list) else []
 
+    def list_peers(self) -> list[dict[str, Any]]:
+        data = self._get("/peers")
+        peers = data.get("peers", [])
+        return peers if isinstance(peers, list) else []
+
+    def discover_peers(self, timeout_s: float = 1.0) -> list[dict[str, Any]]:
+        data = self._get(f"/peers/discover?timeout_s={timeout_s}")
+        peers = data.get("peers", [])
+        return peers if isinstance(peers, list) else []
+
     def create_download(
         self,
         url: str,
@@ -55,8 +65,15 @@ class DaemonClient:
         planner: bool = True,
         output: str | None = None,
         force: bool = False,
+        receipt: bool = False,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"url": url, "mode": mode, "planner": planner, "force": force}
+        payload: dict[str, Any] = {
+            "url": url,
+            "mode": mode,
+            "planner": planner,
+            "force": force,
+            "receipt": receipt,
+        }
         if output:
             payload["output"] = output
         return self._post("/downloads", payload)
@@ -66,7 +83,31 @@ class DaemonClient:
         file_path: str,
         url: str,
         mode: str = "auto",
+        planner: bool = True,
+        receipt: bool = False,
     ) -> dict[str, Any]:
         return self._post(
-            "/uploads", {"file": file_path, "url": url, "mode": mode}
+            "/uploads",
+            {
+                "file": file_path,
+                "url": url,
+                "mode": mode,
+                "planner": planner,
+                "receipt": receipt,
+            },
         )
+
+    def cancel_download(self, job_id: str) -> dict[str, Any]:
+        return self._post(f"/downloads/{job_id}/cancel", {})
+
+    def pause_download(self, job_id: str) -> dict[str, Any]:
+        return self._post(f"/downloads/{job_id}/pause", {})
+
+    def resume_download(self, job_id: str) -> dict[str, Any]:
+        return self._post(f"/downloads/{job_id}/resume", {})
+
+    def pair_peer(self, url: str, secret: str = "", name: str = "") -> dict[str, Any]:
+        return self._post("/peers/pair", {"url": url, "secret": secret, "name": name})
+
+    def add_peer(self, url: str, secret: str = "", name: str = "") -> dict[str, Any]:
+        return self._post("/peers", {"url": url, "secret": secret, "name": name})

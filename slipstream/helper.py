@@ -22,6 +22,9 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .peers.discovery import serve_peer_advertisements
+from .peers.mdns import register_peer_service
+
 log = logging.getLogger("slipstream.helper")
 
 app = FastAPI(title="Slipstream Helper", version="0.1.0")
@@ -58,6 +61,79 @@ CACHE_VERIFY_HITS = os.environ.get("SLIPSTREAM_CACHE_VERIFY_HITS", "1").lower() 
     "false",
     "no",
 }
+PEER_ADVERTISE = os.environ.get("SLIPSTREAM_PEER_ADVERTISE", "").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+PEER_DISCOVERY_PORT = int(os.environ.get("SLIPSTREAM_PEER_DISCOVERY_PORT", "8787"))
+PEER_MDNS = os.environ.get("SLIPSTREAM_PEER_MDNS", "1").lower() not in {"0", "false", "no"}
+_DISCOVERY_TRANSPORT: asyncio.DatagramTransport | None = None
+_MDNS_PAIR: tuple[object, object] | None = None
+
+
+@app.on_event("startup")
+async def _start_peer_advertisement() -> None:
+    """Optionally advertise this helper to same-LAN daemon discovery."""
+    global _DISCOVERY_TRANSPORT, _MDNS_PAIR
+    if not PEER_ADVERTISE:
+        return
+    url = _advertised_helper_url()
+    try:
+        _DISCOVERY_TRANSPORT = await serve_peer_advertisements(
+            url,
+            name=socket.gethostname(),
+            requires_auth=bool(SHARED_SECRET),
+            port=PEER_DISCOVERY_PORT,
+        )
+        log.info("advertising Slipstream peer helper at %s", url)
+    except OSError as e:
+        log.warning("could not start Slipstream peer advertisement: %s", e)
+
+    if PEER_MDNS:
+        port = int(os.environ.get("PORT", 8001))
+        reg = register_peer_service(
+            url,
+            name=socket.gethostname(),
+            port=port,
+            requires_auth=bool(SHARED_SECRET),
+        )
+        if reg is not None:
+            _MDNS_PAIR = reg
+            log.info("registered mDNS service _slipstream._tcp for LAN discovery")
+
+
+@app.on_event("shutdown")
+async def _stop_peer_advertisement() -> None:
+    global _DISCOVERY_TRANSPORT, _MDNS_PAIR
+    if _DISCOVERY_TRANSPORT is not None:
+        _DISCOVERY_TRANSPORT.close()
+        _DISCOVERY_TRANSPORT = None
+    if _MDNS_PAIR is not None:
+        zc, info = _MDNS_PAIR
+        try:
+            zc.unregister_service(info)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            zc.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _MDNS_PAIR = None
+
+
+def _advertised_helper_url() -> str:
+    explicit = os.environ.get("SLIPSTREAM_HELPER_PUBLIC_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    host = os.environ.get("SLIPSTREAM_HELPER_HOST", "").strip()
+    if not host:
+        try:
+            host = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            host = "127.0.0.1"
+    port = int(os.environ.get("PORT", 8001))
+    return f"http://{host}:{port}"
 
 
 def _cache_enabled() -> bool:
@@ -332,7 +408,7 @@ async def health():
             "dir": str(CACHE_DIR) if _cache_enabled() else "",
             "max_bytes": CACHE_MAX_BYTES,
         },
-        "upload": {"content_range_relay": True},
+        "upload": {"content_range_relay": True, "target_probe": True},
         "allow_private_targets": ALLOW_PRIVATE_TARGETS,
     }
 
@@ -476,6 +552,51 @@ async def upload_probe(
         "bytes": received,
         "elapsed_ms": round(elapsed * 1000, 3),
         "throughput_mbps": round(received * 8 / elapsed / 1e6, 3) if elapsed > 0 else 0,
+    }
+
+
+@app.post("/upload-target-probe")
+async def upload_target_probe(
+    url: str = Query(..., description="absolute upload destination URL"),
+    bytes: int = Query(262144, ge=1, le=MAX_UPLOAD_PROBE_BYTES),
+    authorization: Optional[str] = Header(None),
+):
+    """Measure helper-to-receiver upload throughput without mutating target files."""
+    _require_auth(authorization)
+    await _validate_url(url)
+    probe_url = str(httpx.URL(url).copy_with(path="/_slipstream/upload-probe", query=None, fragment=None))
+    body = b"\0" * bytes
+    client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
+    t0 = time.perf_counter()
+    try:
+        r = await client.post(
+            probe_url,
+            params={"bytes": bytes},
+            headers={"Content-Type": "application/octet-stream"},
+            content=body,
+        )
+        r.raise_for_status()
+        data = r.json()
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"target upload probe failed: {e}") from e
+    except ValueError as e:
+        raise HTTPException(502, "target upload probe returned invalid JSON") from e
+    finally:
+        elapsed = time.perf_counter() - t0
+        await client.aclose()
+    received = int(data.get("bytes") or 0)
+    if received != bytes:
+        raise HTTPException(502, f"target upload probe short read: got {received} of {bytes}")
+    target_mbps = float(data.get("throughput_mbps") or 0.0)
+    if target_mbps <= 0:
+        target_mbps = bytes * 8 / elapsed / 1e6 if elapsed > 0 else 0.0
+    return {
+        "status": "ok",
+        "region": os.environ.get("FLY_REGION", ""),
+        "hostname": socket.gethostname(),
+        "bytes": received,
+        "elapsed_ms": round(elapsed * 1000, 3),
+        "throughput_mbps": round(target_mbps, 3),
     }
 
 

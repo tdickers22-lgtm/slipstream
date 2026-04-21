@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from slipstream.coordinator_scoring import rank_helpers
+from slipstream.coordinator_scoring import rank_helpers, record_helper_outcome
 
 
 def test_rank_helpers_orders_by_metadata_score() -> None:
@@ -24,3 +24,56 @@ def test_rank_helpers_reliability_penalizes_failures() -> None:
     ranked = rank_helpers(urls, metadata=meta)
     assert ranked[0].url == "https://good.example"
     assert ranked[0].score > ranked[1].score
+
+
+def test_rank_helpers_uses_destination_history() -> None:
+    urls = ["https://a.example", "https://b.example"]
+    meta: dict[str, dict] = {}
+    record_helper_outcome(
+        meta,
+        "https://b.example",
+        success=True,
+        destination="https://origin.example/file",
+        mbps=400.0,
+    )
+    record_helper_outcome(
+        meta,
+        "https://a.example",
+        success=False,
+        destination="https://origin.example/file",
+        error="timeout",
+    )
+
+    ranked = rank_helpers(urls, destination="https://origin.example/other", metadata=meta)
+    assert ranked[0].url == "https://b.example"
+    assert "dest_" in ranked[0].reason
+
+
+def test_rank_helpers_applies_policy_filters_and_asn_hint() -> None:
+    urls = ["https://trusted.example", "https://cheap.example", "https://blocked.example"]
+    meta = {
+        "https://trusted.example": {
+            "trusted": True,
+            "price_tier": 1,
+            "asn": "AS64500",
+        },
+        "https://cheap.example": {
+            "trusted": False,
+            "price_tier": 0,
+            "asn": "AS64501",
+        },
+        "https://blocked.example": {
+            "trusted": True,
+            "blacklisted": True,
+            "price_tier": 0,
+        },
+    }
+    ranked = rank_helpers(
+        urls,
+        metadata=meta,
+        trusted_only=True,
+        max_price_tier=1,
+        client_asn_hint="AS64500",
+    )
+    assert [r.url for r in ranked] == ["https://trusted.example"]
+    assert "asn_hint" in ranked[0].reason

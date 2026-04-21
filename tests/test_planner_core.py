@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from slipstream.constants import MIB
 from slipstream.models import DirectProbe, HelperProbe
-from slipstream.planner.core import horizon_for, plan as planner_plan
+from slipstream.planner.core import horizon_for, plan as planner_plan, plan_upload
 from slipstream.planner.models import Direction, LaneKind, TransferIntent
 
 
@@ -13,6 +13,16 @@ def _intent(size: int, mode: str = "auto") -> TransferIntent:
         direction=Direction.DOWNLOAD,
         source_url="https://example.com/file.bin",
         target="/tmp/x",
+        size_hint=size,
+        mode=mode,
+    )
+
+
+def _upload_intent(size: int, mode: str = "auto") -> TransferIntent:
+    return TransferIntent(
+        direction=Direction.UPLOAD,
+        source_url="https://receiver.example/put/here",
+        target="/tmp/upload.bin",
         size_hint=size,
         mode=mode,
     )
@@ -90,3 +100,31 @@ class TestPlannerChoice:
         direct = DirectProbe(ok=True, probe_mbps=100.0, first_byte_ms=20.0, score=80.0)
         result = planner_plan(_intent(1 * MIB), direct, [])
         assert result.horizon == "tiny"
+
+
+class TestPlanUpload:
+    def test_direct_mode_single_lane(self) -> None:
+        result = plan_upload(_upload_intent(10 * MIB, mode="direct"), [])
+        assert len(result.chosen.plan.lanes) == 1
+        assert result.chosen.plan.lanes[0].kind == LaneKind.DIRECT
+
+    def test_helpers_mode_prefers_probed_relays(self) -> None:
+        helpers = [_helper_probe("h1", 150.0), _helper_probe("h2", 200.0)]
+        result = plan_upload(_upload_intent(2 * 1024 * MIB, mode="helpers"), helpers)
+        labels = {lane.label for lane in result.chosen.plan.lanes}
+        assert any("h1" in lbl or "h2" in lbl for lbl in labels)
+
+    def test_auto_picks_plan(self) -> None:
+        helpers = [_helper_probe("h1", 300.0)]
+        result = plan_upload(_upload_intent(512 * MIB, mode="auto"), helpers)
+        assert result.chosen.expected_seconds < float("inf")
+
+    def test_auto_uses_direct_upload_probe_when_it_wins(self) -> None:
+        direct = DirectProbe(ok=True, probe_mbps=500.0, first_byte_ms=20.0, score=400.0)
+        helpers = [_helper_probe("h1", 20.0, rtt_ms=120.0)]
+        result = plan_upload(
+            _upload_intent(512 * MIB, mode="auto"),
+            helpers,
+            direct_probe=direct,
+        )
+        assert [lane.kind for lane in result.chosen.plan.lanes] == [LaneKind.DIRECT]

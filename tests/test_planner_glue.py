@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
+
+import httpx
 
 from slipstream.engine.planner_glue import (
     build_device_context,
     plan_to_engine_lanes,
+    report_helper_outcomes,
     update_priors_from_lanes,
 )
 from slipstream.models import Lane
@@ -64,3 +68,44 @@ def test_update_priors_from_lanes_writes_measurements(tmp_path: Path) -> None:
     helper_prior = priors.get("https://origin.example/file", "helper:https://h1.example")
     assert direct_prior is not None and direct_prior.mbps > 0
     assert helper_prior is not None and helper_prior.mbps > 0
+
+
+def test_report_helper_outcomes_posts_remote_helper_only() -> None:
+    seen: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json_payload(request))
+        return httpx.Response(200, request=request, json={"ok": True})
+
+    async def go() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url="http://coord") as client:
+            await report_helper_outcomes(
+                client,
+                "http://coord",
+                "https://origin.example/file",
+                [
+                    Lane(kind="direct", label="direct", bytes_done=10, elapsed_s=1),
+                    Lane(
+                        kind="helper",
+                        label="h1",
+                        helper_url="https://h1.example",
+                        bytes_done=100_000_000,
+                        elapsed_s=2.0,
+                    ),
+                ],
+            )
+
+    asyncio.run(go())
+
+    assert len(seen) == 1
+    assert seen[0]["url"] == "https://h1.example"
+    assert seen[0]["success"] is True
+    assert seen[0]["destination"] == "https://origin.example/file"
+    assert seen[0]["mbps"] > 0
+
+
+def json_payload(request: httpx.Request) -> dict:
+    import json
+
+    return json.loads(request.content.decode("utf-8"))

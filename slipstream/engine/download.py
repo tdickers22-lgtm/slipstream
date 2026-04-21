@@ -15,9 +15,16 @@ from tqdm import tqdm
 from ..chunking import build_chunks, choose_chunk_size
 from ..constants import (
     FETCH_TIMEOUT,
+    KIB,
     SKIP_HELPERS_DIRECT_MBPS_FLOOR,
     SKIP_HELPERS_FILE_SIZE_CEILING,
     STREAM_CHUNK_SIZE,
+)
+from ..net import make_async_client, parse_bind_addresses
+from ..relay_policy import filter_helper_urls_for_policy
+from ..transforms.selective_compression import (
+    selective_compression_mode,
+    should_prefer_gzip_whole_object,
 )
 from ..errors import DownloadError
 from ..manifests.download import (
@@ -27,6 +34,7 @@ from ..manifests.download import (
     part_path_for,
     prepare_resume_state,
 )
+from ..manifests.receipts import write_download_receipt
 from ..models import DirectProbe, HelperProbe, Lane, RangeChunk, SourceInfo
 from ..peers import PeerCredential, PeerRegistry, probe_peer
 from ..planner import (
@@ -48,6 +56,7 @@ from .planner_glue import (
     live_replan_task,
     new_transfer_id,
     plan_to_engine_lanes,
+    report_helper_outcomes,
     update_priors_from_lanes,
 )
 
@@ -161,7 +170,7 @@ def _secret_for_lane(lane: Lane, default_secret: str) -> str:
     return default_secret
 
 
-async def _worker(
+async def _worker_loop(
     client: httpx.AsyncClient,
     lane: Lane,
     source_url: str,
@@ -234,6 +243,63 @@ async def _worker(
             queue.task_done()
 
 
+async def _worker(
+    shared_client: httpx.AsyncClient,
+    lane: Lane,
+    source_url: str,
+    fd: int,
+    secret: str,
+    progress: tqdm,
+    queue: asyncio.Queue[RangeChunk],
+    stop_event: asyncio.Event,
+    warnings: list[str],
+    fatal_errors: list[str],
+    max_chunk_attempts: int,
+    manifest: dict,
+    manifest_path: Path,
+    manifest_lock: asyncio.Lock,
+    source_size: int | None = None,
+) -> None:
+    """Per-lane worker; uses a dedicated bound client for multi-WAN direct legs."""
+    if lane.local_bind:
+        async with make_async_client(local_address=lane.local_bind) as bound:
+            await _worker_loop(
+                bound,
+                lane,
+                source_url,
+                fd,
+                secret,
+                progress,
+                queue,
+                stop_event,
+                warnings,
+                fatal_errors,
+                max_chunk_attempts,
+                manifest,
+                manifest_path,
+                manifest_lock,
+                source_size=source_size,
+            )
+    else:
+        await _worker_loop(
+            shared_client,
+            lane,
+            source_url,
+            fd,
+            secret,
+            progress,
+            queue,
+            stop_event,
+            warnings,
+            fatal_errors,
+            max_chunk_attempts,
+            manifest,
+            manifest_path,
+            manifest_lock,
+            source_size=source_size,
+        )
+
+
 async def run_chunk_queue(
     client: httpx.AsyncClient,
     lanes: list[Lane],
@@ -291,8 +357,25 @@ async def run_chunk_queue(
     return fatal_errors, warnings
 
 
+async def _fetch_head_bytes(client: httpx.AsyncClient, url: str, n: int) -> bytes:
+    """First ``n`` bytes via Range GET (identity) for compressibility sampling."""
+    if n <= 0:
+        return b""
+    headers = {"Range": f"bytes=0-{n - 1}", "Accept-Encoding": "identity"}
+    r = await client.get(url, headers=headers, timeout=FETCH_TIMEOUT, follow_redirects=True)
+    r.raise_for_status()
+    if r.status_code != 206:
+        return b""
+    return r.content
+
+
 async def download_direct_whole(
-    client: httpx.AsyncClient, source: SourceInfo, output: Path, force: bool
+    client: httpx.AsyncClient,
+    source: SourceInfo,
+    output: Path,
+    force: bool,
+    *,
+    write_receipt: bool = False,
 ) -> int:
     """Fallback: single streaming GET for sources that do not support ranges."""
     tmp = part_path_for(output)
@@ -300,15 +383,31 @@ async def download_direct_whole(
         tmp.unlink(missing_ok=True)
         manifest_path_for(output).unlink(missing_ok=True)
 
+    cm = selective_compression_mode()
+    stream_headers: dict[str, str] = {}
+    gzip_note = ""
+    if cm == "off":
+        stream_headers["Accept-Encoding"] = "identity"
+    elif cm == "on":
+        gzip_note = " (gzip allowed)"
+    else:
+        sample_n = min(256 * KIB, source.size)
+        sample = await _fetch_head_bytes(client, source.final_url, sample_n)
+        if sample and should_prefer_gzip_whole_object(sample):
+            gzip_note = " (selective gzip)"
+        else:
+            stream_headers["Accept-Encoding"] = "identity"
+
     received = 0
     try:
         with open(tmp, "wb") as f, tqdm(
             total=source.size, unit="B", unit_scale=True, unit_divisor=1024
         ) as progress:
+            t_wall0 = time.perf_counter()
             async with client.stream(
                 "GET",
                 source.final_url,
-                headers={"Accept-Encoding": "identity"},
+                headers=stream_headers,
                 timeout=FETCH_TIMEOUT,
             ) as r:
                 r.raise_for_status()
@@ -326,6 +425,7 @@ async def download_direct_whole(
                     f.write(data)
                     received += len(data)
                     progress.update(len(data))
+            wall_s = time.perf_counter() - t_wall0
         if received != source.size:
             raise DownloadError(f"short direct download: got {received} of {source.size} bytes")
     except (httpx.HTTPError, DownloadError, OSError) as e:
@@ -334,7 +434,19 @@ async def download_direct_whole(
         return 1
 
     tmp.replace(output)
-    print(f"done: {output} ({source.size} bytes, direct)")
+    if write_receipt:
+        receipt_path = write_download_receipt(
+            output,
+            source.final_url,
+            size=source.size,
+            wall_time_s=wall_s,
+            lanes=[Lane(kind="direct", label="direct", bytes_done=source.size, elapsed_s=wall_s)],
+        )
+        print(f"receipt: {receipt_path}")
+    print(
+        f"completed in {wall_s:.1f}s wall-clock (direct whole-file GET{gzip_note})\n"
+        f"done: {output} ({source.size} bytes, direct)"
+    )
     return 0
 
 
@@ -369,6 +481,7 @@ async def _download_ranged(
     *,
     use_planner: bool,
     peer_registry: PeerRegistry | None,
+    write_receipt: bool = False,
 ) -> int:
     """Inner body for range-capable downloads (shared by :func:`download`)."""
     try:
@@ -382,13 +495,44 @@ async def _download_ranged(
             print("error: helpers mode requires a range-supporting source", file=sys.stderr)
             return 2
         print(f"downloading {source.size / 1e6:.1f} MB via direct path")
-        return await download_direct_whole(probe, source, output, force)
+        return await download_direct_whole(
+            probe, source, output, force, write_receipt=write_receipt
+        )
 
     direct_probe = None
+    extra_direct_probes: list[DirectProbe] = []
+    binds = parse_bind_addresses()
+    # Multi-WAN: one range probe per local bind (helpers-only mode skips this).
+    if binds and mode != "helpers":
+        for addr in binds:
+            async with make_async_client(local_address=addr) as bound:
+                p = await probe_direct(bound, source.final_url, source.size, probe_bytes)
+            if p.ok:
+                extra_direct_probes.append(
+                    DirectProbe(
+                        ok=p.ok,
+                        probe_mbps=p.probe_mbps,
+                        first_byte_ms=p.first_byte_ms,
+                        score=p.score,
+                        error=p.error,
+                        bind_address=addr,
+                    )
+                )
+                extra = (
+                    f"; {p.first_byte_ms:.0f} ms first byte"
+                    if p.first_byte_ms is not None
+                    else ""
+                )
+                print(f"direct lane ({addr}): {p.probe_mbps:.1f} Mbps probe{extra}")
+            else:
+                print(
+                    f"warning: direct range probe failed on {addr}: {p.error}",
+                    file=sys.stderr,
+                )
     # Phase 2.7: the direct probe only exists to score direct against
     # helpers. In --mode direct we aren't considering helpers at all, so
     # the probe is ~1-2s of pure overhead on high-RTT links. Skip it.
-    if mode not in {"helpers", "direct"}:
+    elif mode not in {"helpers", "direct"}:
         direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
         if direct_probe.ok:
             extra = (
@@ -413,8 +557,9 @@ async def _download_ranged(
 
     if mode != "direct":
         helpers: list[str] = []
+        skip_probe_signal = _best_direct_probe_for_skip(direct_probe, extra_direct_probes)
         skip_reason = _auto_skip_helpers_reason(
-            mode, source.size, direct_probe, priors=priors, destination_url=source.final_url
+            mode, source.size, skip_probe_signal, priors=priors, destination_url=source.final_url
         )
         if skip_reason:
             print(f"skipping helper discovery: {skip_reason}")
@@ -423,6 +568,7 @@ async def _download_ranged(
                 helpers = await _fetch_helpers_from_coordinator(
                     probe, coordinator, source.final_url
                 )
+                helpers = filter_helper_urls_for_policy(helpers)
             except (httpx.HTTPError, ValueError) as e:
                 msg = f"coordinator unavailable ({e})"
                 helpers = []
@@ -478,20 +624,27 @@ async def _download_ranged(
             peer_probes=peer_probes,
             device=build_device_context(),
             priors=priors,
+            extra_direct_probes=extra_direct_probes if extra_direct_probes else None,
         )
         lanes = plan_to_engine_lanes(planning_result.chosen.plan)
         lane_reason = f"planner: {planning_result.chosen.plan.rationale}"
         emit_plan_selected(transfer_id, planning_result)
         print(f"planner horizon: {planning_result.horizon}")
         print(
-            f"planner steady-state estimate: "
+            f"planner expected completion estimate: "
             f"{planning_result.chosen.expected_seconds:.1f}s "
             f"transfer + finalize (excludes setup probes already paid) "
             f"- plan: {planning_result.chosen.plan.rationale}"
         )
     else:
         relays = [*selected, *peer_probes]
-        lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, relays)
+        lanes, lane_reason = choose_lanes(
+            mode,
+            source.size,
+            direct_probe,
+            relays,
+            extra_direct_probes=extra_direct_probes if extra_direct_probes else None,
+        )
         if peer_probes:
             lane_reason += f" (+{len(peer_probes)} peer)"
 
@@ -520,10 +673,11 @@ async def _download_ranged(
 
     return await _run_transfer(
         probe, tmp, manifest_path, manifest, lanes, source, secret,
-        pending_chunks, completed_bytes, max_chunk_attempts, output,
+        pending_chunks, completed_bytes, max_chunk_attempts, output, coordinator,
         transfer_id=transfer_id,
         planning_result=planning_result,
         priors=priors,
+        write_receipt=write_receipt,
     )
 
 
@@ -545,6 +699,7 @@ async def download(
     use_planner: bool = False,
     peer_registry: PeerRegistry | None = None,
     http_client: httpx.AsyncClient | None = None,
+    write_receipt: bool = False,
 ) -> int:
     """Top-level download entrypoint. Returns a process exit code.
 
@@ -582,6 +737,7 @@ async def download(
             max_chunk_attempts,
             use_planner=use_planner,
             peer_registry=peer_registry,
+            write_receipt=write_receipt,
         )
     async with httpx.AsyncClient(limits=limits, follow_redirects=True, timeout=30.0) as probe:
         return await _download_ranged(
@@ -601,6 +757,7 @@ async def download(
             max_chunk_attempts,
             use_planner=use_planner,
             peer_registry=peer_registry,
+            write_receipt=write_receipt,
         )
 
 
@@ -636,10 +793,12 @@ async def _run_transfer(
     completed_bytes: int,
     max_chunk_attempts: int,
     output: Path,
+    coordinator: str,
     *,
     transfer_id: str | None = None,
     planning_result: PlanningResult | None = None,
     priors: PriorsStore | None = None,
+    write_receipt: bool = False,
 ) -> int:
     fd = os.open(tmp, os.O_WRONLY)
     replan_stop: asyncio.Event | None = None
@@ -659,11 +818,13 @@ async def _run_transfer(
             total=source.size, initial=completed_bytes,
             unit="B", unit_scale=True, unit_divisor=1024,
         ) as progress:
+            t_wall0 = time.perf_counter()
             fatal_errors, warnings = await run_chunk_queue(
                 client, lanes, source.final_url, fd, secret, progress,
                 pending_chunks, max_chunk_attempts, manifest, manifest_path,
                 source_size=source.size,
             )
+            wall_s = time.perf_counter() - t_wall0
             if fatal_errors:
                 print("\nerror: download did not complete", file=sys.stderr)
                 for err in fatal_errors[-8:]:
@@ -677,6 +838,7 @@ async def _run_transfer(
                         print(f"  - {w}", file=sys.stderr)
                 os.close(fd)
                 print(f"partial state kept for resume: {tmp}", file=sys.stderr)
+                await report_helper_outcomes(client, coordinator, source.final_url, lanes)
                 if transfer_id:
                     get_emitter().emit(
                         Event(
@@ -716,29 +878,68 @@ async def _run_transfer(
         update_priors_from_lanes(
             priors, source.final_url, lanes, planning_result.chosen.plan.lanes
         )
+    await report_helper_outcomes(client, coordinator, source.final_url, lanes)
+    planner_expected = (
+        planning_result.chosen.expected_seconds
+        if planning_result is not None and planning_result.chosen.expected_seconds != float("inf")
+        else None
+    )
+    if write_receipt:
+        receipt_path = write_download_receipt(
+            output,
+            source.final_url,
+            size=source.size,
+            wall_time_s=wall_s,
+            lanes=lanes,
+            planner_expected_seconds=planner_expected,
+        )
+        print(f"receipt: {receipt_path}")
+    _payload: dict = {
+        "size": source.size,
+        "wall_time_s": round(wall_s, 3),
+        "lanes": [
+            {
+                "label": lane.label,
+                "bytes_done": lane.bytes_done,
+                "elapsed_s": lane.elapsed_s,
+                "mbps": lane.measured_mbps,
+                "errors": lane.errors,
+                "retired": not lane.active,
+            }
+            for lane in lanes
+        ],
+    }
+    if planning_result is not None:
+        est = planning_result.chosen.expected_seconds
+        if est != float("inf"):
+            _payload["planner_expected_seconds"] = est
+    time_line = f"completed in {wall_s:.1f}s wall-clock (data transfer)"
+    if planning_result is not None:
+        est = planning_result.chosen.expected_seconds
+        if est != float("inf"):
+            time_line += f"; planner expected completion estimate ~{est:.1f}s"
+    print(time_line)
     if transfer_id:
         get_emitter().emit(
             Event(
                 kind=EventKind.TRANSFER_COMPLETED,
                 transfer_id=transfer_id,
-                payload={
-                    "size": source.size,
-                    "lanes": [
-                        {
-                            "label": lane.label,
-                            "bytes_done": lane.bytes_done,
-                            "elapsed_s": lane.elapsed_s,
-                            "mbps": lane.measured_mbps,
-                            "errors": lane.errors,
-                            "retired": not lane.active,
-                        }
-                        for lane in lanes
-                    ],
-                },
+                payload=_payload,
             )
         )
     print(f"done: {output} ({source.size} bytes)")
     return 0
+
+
+def _best_direct_probe_for_skip(
+    direct_probe: DirectProbe | None,
+    extra_direct_probes: list[DirectProbe],
+) -> DirectProbe | None:
+    """Strongest direct signal for auto-mode helper skip (multi-WAN aware)."""
+    candidates = [p for p in [direct_probe, *extra_direct_probes] if p is not None and p.ok]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.probe_mbps)
 
 
 def _auto_skip_helpers_reason(

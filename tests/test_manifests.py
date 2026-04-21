@@ -17,6 +17,14 @@ from slipstream.manifests.download import (
     part_path_for,
     prepare_resume_state,
 )
+from slipstream.manifests.signing import SIGNATURE_FIELD, verify_manifest_signature
+from slipstream.manifests.receipts import (
+    download_receipt_path,
+    upload_receipt_path,
+    verify_receipt,
+    write_download_receipt,
+    write_upload_receipt,
+)
 from slipstream.manifests.upload import (
     make_upload_manifest,
     mark_upload_chunk_done,
@@ -136,6 +144,31 @@ class TestPrepareResumeState:
         )
         assert not reused
 
+    def test_signed_manifest_rejects_tampering(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("SLIPSTREAM_MANIFEST_KEY", "test-key")
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+        _, mf_path, manifest, _, _, _ = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+        assert SIGNATURE_FIELD in manifest
+        assert verify_manifest_signature(manifest)
+
+        tampered = json.loads(mf_path.read_text())
+        tampered["chunks"][0]["status"] = "done"
+        mf_path.write_text(json.dumps(tampered, indent=2, sort_keys=True))
+
+        _, _, manifest2, pending, completed, reused = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True,
+        )
+        assert not reused
+        assert completed == 0
+        assert len(pending) == 3
+        assert verify_manifest_signature(manifest2)
+
 
 class TestMarkChunkDone:
     def test_marks_chunk_and_persists(self, tmp_path: Path) -> None:
@@ -210,3 +243,91 @@ class TestPrepareUploadResumeState:
         reloaded = json.loads(mf_path.read_text())
         assert reloaded["chunks"][0]["status"] == "done"
         assert reloaded["chunks"][0]["lane"] == "helper:https://h1"
+
+    def test_signed_upload_manifest_rejects_tampering(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("SLIPSTREAM_MANIFEST_KEY", "test-key")
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        mf_path, manifest, _, _, _ = prepare_upload_resume_state(
+            f, "https://a.example/x", 100, chunks, force=False, resume=True,
+        )
+        assert SIGNATURE_FIELD in manifest
+        assert verify_manifest_signature(manifest)
+
+        tampered = json.loads(mf_path.read_text())
+        tampered["chunks"][0]["status"] = "done"
+        mf_path.write_text(json.dumps(tampered, indent=2, sort_keys=True))
+
+        _, manifest2, pending, completed, reused = prepare_upload_resume_state(
+            f, "https://a.example/x", 100, chunks, force=False, resume=True,
+        )
+        assert not reused
+        assert completed == 0
+        assert len(pending) == 3
+        assert verify_manifest_signature(manifest2)
+
+
+class TestReceipts:
+    def test_download_receipt_contains_artifact_hash(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("SLIPSTREAM_MANIFEST_KEY", "receipt-key")
+        output = tmp_path / "out.bin"
+        output.write_bytes(b"hello")
+        path = write_download_receipt(
+            output,
+            "https://origin.example/out.bin",
+            size=5,
+            wall_time_s=1.25,
+            lanes=[Lane(kind="direct", label="direct", bytes_done=5, elapsed_s=1.25)],
+            planner_expected_seconds=1.5,
+        )
+        receipt = json.loads(path.read_text())
+        assert path == download_receipt_path(output)
+        assert receipt["operation"] == "download"
+        assert receipt["size"] == 5
+        assert receipt["sha256"]
+        assert receipt["planner_expected_seconds"] == 1.5
+        assert verify_manifest_signature(receipt)
+        result = verify_receipt(path)
+        assert result["sha256_ok"]
+        assert result["signature_status"] == "valid"
+
+    def test_upload_receipt_path_is_target_specific(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("SLIPSTREAM_MANIFEST_KEY", "receipt-key")
+        file_path = tmp_path / "in.bin"
+        file_path.write_bytes(b"hello")
+        path = write_upload_receipt(
+            file_path,
+            "https://target.example/upload",
+            size=5,
+            wall_time_s=1.0,
+            lanes=[],
+        )
+        receipt = json.loads(path.read_text())
+        assert path == upload_receipt_path(file_path, "https://target.example/upload")
+        assert receipt["operation"] == "upload"
+        assert receipt["target_url"] == "https://target.example/upload"
+        assert verify_manifest_signature(receipt)
+
+    def test_receipt_verification_detects_artifact_change(
+        self, tmp_path: Path
+    ) -> None:
+        output = tmp_path / "out.bin"
+        output.write_bytes(b"before")
+        path = write_download_receipt(
+            output,
+            "https://origin.example/out.bin",
+            size=6,
+            wall_time_s=1.0,
+            lanes=[],
+        )
+        output.write_bytes(b"after")
+        result = verify_receipt(path)
+        assert not result["sha256_ok"]
+        assert result["signature_status"] == "unsigned"

@@ -11,6 +11,8 @@ from pathlib import Path
 from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
 from ..engine.upload import upload_file
 from ..manifests.upload import upload_manifest_path_for
+from ..peers import PeerRegistry
+from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size
 
 
@@ -71,6 +73,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
         help=f"max attempts for an upload chunk before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
+    p.add_argument(
+        "--planner", action="store_true",
+        default=os.environ.get("SLIPSTREAM_PLANNER", "").lower() in {"1", "true", "yes"},
+        help="use the v2 completion-time planner to pick lanes (env: SLIPSTREAM_PLANNER)",
+    )
+    p.add_argument(
+        "--telemetry-file",
+        default=os.environ.get("SLIPSTREAM_TELEMETRY_FILE", ""),
+        help="append JSONL planner/engine events to this file (env: SLIPSTREAM_TELEMETRY_FILE)",
+    )
+    p.add_argument(
+        "--peer", action="append", default=[],
+        help="LAN peer URL to use as an upload relay (repeatable); also env SLIPSTREAM_PEERS",
+    )
+    p.add_argument(
+        "--receipt",
+        action="store_true",
+        default=os.environ.get("SLIPSTREAM_RECEIPTS", "").lower() in {"1", "true", "yes"},
+        help="write a final transfer receipt next to the upload manifest (env: SLIPSTREAM_RECEIPTS)",
+    )
     return p
 
 
@@ -83,6 +105,13 @@ def upload_cli_main(argv: list[str] | None = None) -> None:
         print("error: --chunk-attempts must be >= 1", file=sys.stderr)
         sys.exit(2)
 
+    if args.telemetry_file:
+        set_emitter(JSONLEmitter(args.telemetry_file))
+
+    registry = PeerRegistry.from_defaults()
+    for peer_url in args.peer or []:
+        registry.add_url(peer_url.strip())
+
     try:
         rc = asyncio.run(
             upload_file(
@@ -90,6 +119,9 @@ def upload_cli_main(argv: list[str] | None = None) -> None:
                 args.mode, not args.no_resume, args.max_helpers, args.chunk_size,
                 args.probe_bytes, args.chunk_attempts, args.upload_protocol,
                 args.upload_header, args.content_type,
+                use_planner=args.planner,
+                write_receipt=args.receipt,
+                peer_registry=registry if registry else None,
             )
         )
     except KeyboardInterrupt:

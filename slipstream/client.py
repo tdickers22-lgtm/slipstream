@@ -64,6 +64,13 @@ from .manifests.download import (
     part_path_for,
     prepare_resume_state,
 )
+from .manifests.receipts import (
+    download_receipt_path,
+    upload_receipt_path,
+    verify_receipt,
+    write_download_receipt,
+    write_upload_receipt,
+)
 from .manifests.upload import (
     make_upload_manifest,
     mark_upload_chunk_done,
@@ -74,6 +81,7 @@ from .manifests.upload import (
 from .models import DirectProbe, HelperProbe, Lane, RangeChunk, SourceInfo
 from .probes import (
     probe_direct,
+    probe_direct_upload_target,
     probe_helper,
     probe_upload_helper,
     probe_upload_target,
@@ -122,6 +130,7 @@ __all__ = [
     "chunks_from_manifest",
     "download",
     "download_direct_whole",
+    "download_receipt_path",
     "encode_header_values",
     "fetch_range_once",
     "hash_file_range",
@@ -142,6 +151,7 @@ __all__ = [
     "prepare_resume_state",
     "prepare_upload_resume_state",
     "probe_direct",
+    "probe_direct_upload_target",
     "probe_helper",
     "probe_upload_helper",
     "probe_upload_target",
@@ -156,8 +166,12 @@ __all__ = [
     "upload_file",
     "upload_manifest_is_compatible",
     "upload_manifest_path_for",
+    "upload_receipt_path",
     "upload_single_put",
     "utc_now",
+    "verify_receipt",
+    "write_download_receipt",
+    "write_upload_receipt",
 ]
 
 

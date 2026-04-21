@@ -6,6 +6,7 @@ import pytest
 
 from slipstream.planner.models import (
     DeviceContext,
+    Direction,
     LaneCapability,
     LaneKind,
     PlanCandidate,
@@ -63,6 +64,25 @@ class TestEstimatePlan:
         capped = estimate_plan(plan, size_bytes=1024 * 1024 * 1024, device=device)
         uncapped = estimate_plan(plan, size_bytes=1024 * 1024 * 1024)
         assert capped.expected_seconds > uncapped.expected_seconds
+
+    def test_uplink_cap_used_for_upload_direction(self) -> None:
+        device = DeviceContext(
+            hostname="h", os="macos", uplink_cap_mbps=50.0, downlink_cap_mbps=1_000_000.0
+        )
+        plan = PlanCandidate(lanes=(_helper("h1", 500), _helper("h2", 500)))
+        capped = estimate_plan(
+            plan,
+            size_bytes=1024 * 1024 * 1024,
+            device=device,
+            direction=Direction.UPLOAD,
+        )
+        down = estimate_plan(
+            plan,
+            size_bytes=1024 * 1024 * 1024,
+            device=device,
+            direction=Direction.DOWNLOAD,
+        )
+        assert capped.expected_seconds > down.expected_seconds
 
     def test_confidence_reflects_measurements(self) -> None:
         measured = estimate_plan(

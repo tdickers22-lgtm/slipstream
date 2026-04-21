@@ -31,6 +31,8 @@ class DirectProbe:
     first_byte_ms: float | None = None
     score: float = 0.0
     error: str | None = None
+    #: When set, the probe used ``httpx`` bound to this local address (multi-WAN).
+    bind_address: str | None = None
 
 
 @dataclass
@@ -70,6 +72,8 @@ class Lane:
     kind: str
     label: str
     helper_url: str | None = None
+    #: Socket bind for this lane's HTTP client (multi-WAN direct legs only).
+    local_bind: str | None = None
     probe_mbps: float = 0.0
     score: float = 0.0
     region: str | None = None
@@ -89,6 +93,8 @@ class Lane:
     @property
     def id(self) -> str:
         if self.kind == "direct":
+            if self.local_bind:
+                return f"direct:{self.local_bind}"
             return "direct"
         return f"helper:{self.helper_url or self.label}"
 

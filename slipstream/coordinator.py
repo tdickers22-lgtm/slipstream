@@ -15,8 +15,15 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
-from .coordinator_scoring import load_metadata, rank_helpers
+from .coordinator_scoring import (
+    load_metadata,
+    metadata_write_path,
+    rank_helpers,
+    record_helper_outcome,
+    save_metadata,
+)
 
 log = logging.getLogger("slipstream.coordinator")
 
@@ -26,6 +33,17 @@ HELPERS_FILE = Path(os.environ.get("SLIPSTREAM_HELPERS", "helpers.json"))
 
 _HELPERS_CACHE: tuple[str | None, list[str]] = (None, [])
 _METADATA_CACHE: tuple[str, dict[str, dict]] = ("", {})
+
+
+class HelperOutcome(BaseModel):
+    """One observed helper outcome from a completed transfer."""
+
+    url: str
+    success: bool = True
+    destination: str | None = None
+    mbps: float | None = None
+    rtt_ms: float | None = None
+    error: str | None = None
 
 
 def _helpers_cache_key() -> str | None:
@@ -88,10 +106,7 @@ def load_helpers() -> list[str]:
 
 def _cached_metadata() -> dict[str, dict]:
     global _METADATA_CACHE
-    path = os.environ.get("SLIPSTREAM_HELPER_METADATA", "") or ""
-    if not path:
-        return {}
-    p = Path(path).expanduser()
+    p = metadata_write_path()
     try:
         key = f"{p.resolve()}:{p.stat().st_mtime_ns}"
     except OSError:
@@ -101,13 +116,27 @@ def _cached_metadata() -> dict[str, dict]:
     return _METADATA_CACHE[1]
 
 
-def ordered_helpers(destination: str | None = None, client_region_hint: str | None = None) -> list[str]:
+def ordered_helpers(
+    destination: str | None = None,
+    client_region_hint: str | None = None,
+    client_asn_hint: str | None = None,
+    trusted_only: bool = False,
+    max_price_tier: int | None = None,
+) -> list[str]:
     """Return helpers from disk, optionally reordered by coordinator scoring."""
     urls = load_helpers()
     meta = _cached_metadata()
     if not meta or not urls:
         return urls
-    ranked = rank_helpers(urls, destination=destination, client_region_hint=client_region_hint, metadata=meta)
+    ranked = rank_helpers(
+        urls,
+        destination=destination,
+        client_region_hint=client_region_hint,
+        client_asn_hint=client_asn_hint,
+        trusted_only=trusted_only,
+        max_price_tier=max_price_tier,
+        metadata=meta,
+    )
     return [r.url for r in ranked]
 
 
@@ -125,14 +154,28 @@ async def health():
 async def helpers(
     destination: str | None = None,
     client_region: str | None = None,
+    client_asn: str | None = None,
+    trusted_only: bool = False,
+    max_price_tier: int | None = None,
 ):
-    return {"helpers": ordered_helpers(destination=destination, client_region_hint=client_region)}
+    return {
+        "helpers": ordered_helpers(
+            destination=destination,
+            client_region_hint=client_region,
+            client_asn_hint=client_asn,
+            trusted_only=trusted_only,
+            max_price_tier=max_price_tier,
+        )
+    }
 
 
 @app.get("/helpers/recommendations")
 async def helpers_recommendations(
     destination: str | None = None,
     client_region: str | None = None,
+    client_asn: str | None = None,
+    trusted_only: bool = False,
+    max_price_tier: int | None = None,
     limit: int = 32,
 ):
     """Ranked helpers with scores and short rationale strings (debug / UI)."""
@@ -142,6 +185,9 @@ async def helpers_recommendations(
         urls,
         destination=destination,
         client_region_hint=client_region,
+        client_asn_hint=client_asn,
+        trusted_only=trusted_only,
+        max_price_tier=max_price_tier,
         metadata=meta,
     )
     if limit > 0:
@@ -152,6 +198,36 @@ async def helpers_recommendations(
             {"url": r.url, "score": r.score, "region": r.region, "reason": r.reason}
             for r in ranked
         ],
+    }
+
+
+@app.post("/helpers/outcomes")
+async def helper_outcome(outcome: HelperOutcome):
+    """Record one helper outcome so future recommendations can improve."""
+    url = outcome.url.rstrip("/")
+    if url not in {h.rstrip("/") for h in load_helpers()}:
+        raise HTTPException(400, "helper URL is not registered")
+    p = metadata_write_path()
+    metadata = load_metadata(p)
+    record_helper_outcome(
+        metadata,
+        url,
+        success=outcome.success,
+        destination=outcome.destination,
+        mbps=outcome.mbps,
+        rtt_ms=outcome.rtt_ms,
+        error=outcome.error,
+    )
+    save_metadata(metadata, p)
+    global _METADATA_CACHE
+    _METADATA_CACHE = ("", {})
+    entry = metadata[url]
+    return {
+        "ok": True,
+        "path": str(p),
+        "url": url,
+        "successes": entry.get("successes", 0),
+        "failures": entry.get("failures", 0),
     }
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .models import DeviceContext, LaneCapability, LaneKind, PlanCandidate, PlanEstimate
+from .models import DeviceContext, Direction, LaneCapability, LaneKind, PlanCandidate, PlanEstimate
 
 DEFAULT_FINALIZE_SECONDS = 0.1
 DEFAULT_UNKNOWN_MBPS = 5.0
@@ -47,6 +47,7 @@ def estimate_plan(
     size_bytes: int,
     device: DeviceContext | None = None,
     config: ObjectiveConfig | None = None,
+    direction: Direction = Direction.DOWNLOAD,
 ) -> PlanEstimate:
     """Return a :class:`PlanEstimate` for ``plan`` assuming ``size_bytes``."""
     cfg = config or ObjectiveConfig()
@@ -59,7 +60,7 @@ def estimate_plan(
         )
 
     t_start = _startup_seconds(plan.lanes, cfg)
-    t_steady = _steady_seconds(plan.lanes, size_bytes, device, cfg)
+    t_steady = _steady_seconds(plan.lanes, size_bytes, device, cfg, direction=direction)
     t_final = cfg.finalize_seconds
     t_energy = _energy_seconds(plan.lanes, cfg)
 
@@ -94,6 +95,7 @@ def _steady_seconds(
     size_bytes: int,
     device: DeviceContext | None,
     cfg: ObjectiveConfig,
+    direction: Direction = Direction.DOWNLOAD,
 ) -> float:
     """Sum lane throughputs with diminishing returns and device cap."""
     has_direct = any(lane.kind == LaneKind.DIRECT for lane in lanes)
@@ -105,8 +107,14 @@ def _steady_seconds(
             lane_mbps *= cfg.direct_contention_penalty
         mbps_sum += lane_mbps
     effective = mbps_sum * cfg.parallelism_efficiency
-    if device and device.downlink_cap_mbps:
-        effective = min(effective, device.downlink_cap_mbps)
+    if device:
+        cap: float | None = None
+        if direction == Direction.DOWNLOAD and device.downlink_cap_mbps:
+            cap = device.downlink_cap_mbps
+        elif direction == Direction.UPLOAD and device.uplink_cap_mbps:
+            cap = device.uplink_cap_mbps
+        if cap is not None:
+            effective = min(effective, cap)
     if effective <= 0:
         return float("inf")
     bits = size_bytes * 8

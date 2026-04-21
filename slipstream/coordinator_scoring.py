@@ -23,6 +23,8 @@ from urllib.parse import urlparse
 log = logging.getLogger("slipstream.coordinator_scoring")
 
 DEFAULT_METADATA_PATH = os.environ.get("SLIPSTREAM_HELPER_METADATA", "")
+FALLBACK_METADATA_PATH = "~/.slipstream/helper-metadata.json"
+EMA_ALPHA = 0.25
 
 
 @dataclass(frozen=True)
@@ -41,7 +43,7 @@ def _default_meta() -> dict:
 
 def load_metadata(path: str | Path | None) -> dict[str, dict]:
     """Load optional per-helper metadata; invalid files yield {}."""
-    raw_path = (path or DEFAULT_METADATA_PATH or "").strip()
+    raw_path = str(path or DEFAULT_METADATA_PATH or "").strip()
     if not raw_path:
         return {}
     p = Path(raw_path).expanduser()
@@ -61,6 +63,62 @@ def load_metadata(path: str | Path | None) -> dict[str, dict]:
         m = {**_default_meta(), **v}
         out[k.rstrip("/")] = m
     return out
+
+
+def metadata_write_path(path: str | Path | None = None) -> Path:
+    """Path used when the coordinator records helper outcomes."""
+    raw = str(path or os.environ.get("SLIPSTREAM_HELPER_METADATA", "") or FALLBACK_METADATA_PATH)
+    return Path(raw).expanduser()
+
+
+def save_metadata(metadata: dict[str, dict], path: str | Path | None = None) -> None:
+    """Persist helper metadata atomically."""
+    p = metadata_write_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(metadata, indent=2, sort_keys=True))
+    tmp.replace(p)
+
+
+def record_helper_outcome(
+    metadata: dict[str, dict],
+    url: str,
+    *,
+    success: bool,
+    destination: str | None = None,
+    mbps: float | None = None,
+    rtt_ms: float | None = None,
+    error: str | None = None,
+) -> dict[str, dict]:
+    """Update metadata with one helper outcome and return the mutated mapping."""
+    key = url.rstrip("/")
+    entry = {**_default_meta(), **metadata.get(key, {})}
+    entry["successes"] = int(entry.get("successes", 0) or 0) + (1 if success else 0)
+    entry["failures"] = int(entry.get("failures", 0) or 0) + (0 if success else 1)
+    if mbps is not None and mbps > 0:
+        entry["mbps_ema"] = _ema(float(entry.get("mbps_ema", 0.0) or 0.0), mbps)
+    if rtt_ms is not None and rtt_ms >= 0:
+        entry["rtt_ms_ema"] = _ema(float(entry.get("rtt_ms_ema", 0.0) or 0.0), rtt_ms)
+    if error:
+        entry["last_error"] = error[:240]
+
+    host = _host(destination)
+    if host:
+        destinations = entry.get("destinations")
+        if not isinstance(destinations, dict):
+            destinations = {}
+        dest = dict(destinations.get(host, {}))
+        dest["successes"] = int(dest.get("successes", 0) or 0) + (1 if success else 0)
+        dest["failures"] = int(dest.get("failures", 0) or 0) + (0 if success else 1)
+        if mbps is not None and mbps > 0:
+            dest["mbps_ema"] = _ema(float(dest.get("mbps_ema", 0.0) or 0.0), mbps)
+        if rtt_ms is not None and rtt_ms >= 0:
+            dest["rtt_ms_ema"] = _ema(float(dest.get("rtt_ms_ema", 0.0) or 0.0), rtt_ms)
+        destinations[host] = dest
+        entry["destinations"] = destinations
+
+    metadata[key] = entry
+    return metadata
 
 
 def _reliability_factor(successes: int, failures: int) -> float:
@@ -84,26 +142,64 @@ def _region_bonus(helper_region: str | None, hint: str | None) -> float:
     return 1.0
 
 
+def _asn_bonus(helper_asn: str | None, hint: str | None) -> float:
+    if not helper_asn or not hint:
+        return 1.0
+    return 1.06 if str(helper_asn).strip().lower() == str(hint).strip().lower() else 1.0
+
+
+def _ema(old: float, new: float) -> float:
+    if old <= 0:
+        return float(new)
+    return (EMA_ALPHA * float(new)) + ((1.0 - EMA_ALPHA) * old)
+
+
+def _host(url: str | None) -> str:
+    if not url:
+        return ""
+    try:
+        return (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _throughput_factor(mbps: float | None) -> float:
+    if not mbps or mbps <= 0:
+        return 1.0
+    # Mild boost: enough to order known fast helpers first without hard-coding
+    # a final transfer decision into the coordinator.
+    return min(1.35, 0.95 + math.log10(max(1.0, mbps)) * 0.08)
+
+
 def rank_helpers(
     urls: list[str],
     *,
     destination: str | None = None,
     client_region_hint: str | None = None,
+    client_asn_hint: str | None = None,
+    trusted_only: bool = False,
+    max_price_tier: int | None = None,
     metadata: dict[str, dict] | None = None,
 ) -> list[HelperScore]:
     """Return ``urls`` sorted by descending planner usefulness score."""
     meta = metadata if metadata is not None else {}
-    dest_host = ""
-    if destination:
-        try:
-            dest_host = (urlparse(destination).hostname or "").lower()
-        except ValueError:
-            dest_host = ""
+    dest_host = _host(destination)
 
     scored: list[HelperScore] = []
     for raw in urls:
         url = raw.rstrip("/")
         m = {**_default_meta(), **meta.get(url, {})}
+        if m.get("blacklisted"):
+            continue
+        if trusted_only and not bool(m.get("trusted", False)):
+            continue
+        if max_price_tier is not None:
+            try:
+                price_tier = int(m.get("price_tier", 0) or 0)
+            except (TypeError, ValueError):
+                price_tier = 0
+            if price_tier > max_price_tier:
+                continue
         base = float(m.get("score", 1.0) or 1.0)
         rel = _reliability_factor(int(m.get("successes", 0) or 0), int(m.get("failures", 0) or 0))
         region = m.get("region")
@@ -113,6 +209,7 @@ def rank_helpers(
             region = None
 
         bonus = _region_bonus(region, client_region_hint)
+        asn_bonus = _asn_bonus(m.get("asn"), client_asn_hint)
         # Tiny nudge when destination hostname shares a token with helper host (same CDN / mirror family).
         try:
             helper_host = (urlparse(url).hostname or "").lower()
@@ -122,13 +219,43 @@ def rank_helpers(
         if dest_host and helper_host and dest_host.split(".")[-2:] == helper_host.split(".")[-2:]:
             locality = 1.03
 
-        total = base * rel * bonus * locality
+        throughput = _throughput_factor(float(m.get("mbps_ema", 0.0) or 0.0))
+        dest_rel = 1.0
+        dest_throughput = 1.0
+        destinations = m.get("destinations")
+        if dest_host and isinstance(destinations, dict):
+            dest = destinations.get(dest_host)
+            if isinstance(dest, dict):
+                dest_rel = _reliability_factor(
+                    int(dest.get("successes", 0) or 0),
+                    int(dest.get("failures", 0) or 0),
+                )
+                dest_throughput = _throughput_factor(float(dest.get("mbps_ema", 0.0) or 0.0))
+
+        total = (
+            base
+            * rel
+            * bonus
+            * asn_bonus
+            * locality
+            * throughput
+            * dest_rel
+            * dest_throughput
+        )
         if not math.isfinite(total) or total <= 0:
             total = base
 
         reasons: list[str] = [f"base={base:.2f}", f"reliability={rel:.2f}"]
+        if throughput > 1.0:
+            reasons.append(f"throughput={throughput:.2f}")
+        if dest_rel != 1.0:
+            reasons.append(f"dest_reliability={dest_rel:.2f}")
+        if dest_throughput > 1.0:
+            reasons.append(f"dest_throughput={dest_throughput:.2f}")
         if bonus > 1.0:
             reasons.append("region_hint")
+        if asn_bonus > 1.0:
+            reasons.append("asn_hint")
         if locality > 1.0:
             reasons.append("domain_similarity")
 

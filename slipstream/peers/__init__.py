@@ -13,15 +13,27 @@ effective throughput is ``min(leg_a, leg_b)`` rather than either leg alone.
 """
 
 from .auth import PeerCredential, load_credentials, save_credentials
+from .discovery import (
+    PeerAdvertisement,
+    advertisement_to_json,
+    build_advertisement,
+    discover_peers,
+    parse_advertisement,
+)
 from .probe import TwoLegProbe, probe_peer, probe_peer_leg_b
 from .registry import PeerRegistry, load_peers_from_env
 
 __all__ = [
     "PeerCredential",
+    "PeerAdvertisement",
     "PeerRegistry",
     "TwoLegProbe",
+    "advertisement_to_json",
+    "build_advertisement",
+    "discover_peers",
     "load_credentials",
     "load_peers_from_env",
+    "parse_advertisement",
     "probe_peer",
     "probe_peer_leg_b",
     "save_credentials",

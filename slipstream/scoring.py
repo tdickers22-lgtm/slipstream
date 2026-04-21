@@ -47,16 +47,42 @@ def _direct_lane(probe: DirectProbe | None) -> Lane | None:
     )
 
 
+def _direct_lanes_from_multi(extra_direct_probes: list[DirectProbe] | None) -> list[Lane]:
+    """Materialize one engine lane per successful multi-WAN direct probe."""
+    if not extra_direct_probes:
+        return []
+    out: list[Lane] = []
+    for p in extra_direct_probes:
+        if not p.ok:
+            continue
+        label = f"direct@{p.bind_address}" if p.bind_address else "direct"
+        out.append(
+            Lane(
+                kind="direct",
+                label=label,
+                probe_mbps=p.probe_mbps,
+                score=p.score,
+                local_bind=p.bind_address,
+            )
+        )
+    return out
+
+
 def choose_lanes(
     mode: str,
     source_size: int,
     direct_probe: DirectProbe | None,
     helper_probes: list[HelperProbe],
+    extra_direct_probes: list[DirectProbe] | None = None,
 ) -> tuple[list[Lane], str]:
     """Decide which download lanes run, given the chosen mode and probes.
 
     Returns the ordered lane list and a short human explanation.
+
+    ``extra_direct_probes`` adds parallel direct legs (multi-WAN), each with
+    its own socket bind on the engine side.
     """
+    multi = _direct_lanes_from_multi(extra_direct_probes)
     direct_lane = _direct_lane(direct_probe)
     helper_lanes = [helper_probe_to_lane(p) for p in helper_probes if p.ok]
 
@@ -65,45 +91,58 @@ def choose_lanes(
         # ``direct_lane`` may be None here. Synthesize an unscored direct
         # lane - the user explicitly asked for direct, they don't need
         # probe data to make that choice.
+        if multi:
+            return multi, "direct mode (multi-WAN)"
         if direct_lane is None:
             direct_lane = Lane(kind="direct", label="direct")
         return [direct_lane], "direct mode"
     if mode == "helpers":
         return helper_lanes, "helpers mode"
     if mode == "hybrid":
-        lanes = ([direct_lane] if direct_lane else []) + helper_lanes
-        return lanes, "hybrid mode"
+        direct_block = multi if multi else ([direct_lane] if direct_lane else [])
+        return direct_block + helper_lanes, "hybrid mode"
 
     # auto: let measurements decide.
-    if not direct_lane:
+    if multi:
+        direct_lane = None  # use multi list below
+    if not direct_lane and not multi:
         return helper_lanes, "direct path unavailable"
     if not helper_lanes:
+        if multi:
+            return multi, "no usable helpers (multi-WAN direct only)"
         return [direct_lane], "no usable helpers"
 
     measured_helpers = [lane for lane in helper_lanes if lane.probe_mbps > 0]
     if not measured_helpers:
+        if multi:
+            return [*multi, *helper_lanes], "helpers were not measured"
         return [direct_lane, *helper_lanes], "helpers were not measured"
 
     best_helper = max(measured_helpers, key=lambda lane: lane.score)
 
+    primary_direct = multi[0] if multi else direct_lane
+    assert primary_direct is not None
+
     small_and_direct_wins = (
         source_size <= SMALL_FILE_THRESHOLD
-        and direct_lane.score >= best_helper.score * DIRECT_BYPASS_FACTOR
+        and primary_direct.score >= best_helper.score * DIRECT_BYPASS_FACTOR
     )
     if small_and_direct_wins:
-        return [direct_lane], "small file: direct path measured fastest"
+        return (multi if multi else [direct_lane]), "small file: direct path measured fastest"
 
     direct_beats_every_helper = (
-        direct_lane.probe_mbps > 0
-        and best_helper.probe_mbps < direct_lane.probe_mbps / DIRECT_BYPASS_FACTOR
+        primary_direct.probe_mbps > 0
+        and best_helper.probe_mbps < primary_direct.probe_mbps / DIRECT_BYPASS_FACTOR
     )
     if direct_beats_every_helper:
-        return [direct_lane], "direct path measured faster than every helper"
+        return (multi if multi else [direct_lane]), "direct path measured faster than every helper"
 
     floor = max(best_helper.probe_mbps * SLOW_HELPER_KEEP_FACTOR, 1.0)
     kept_helpers = [
         lane for lane in helper_lanes if lane.probe_mbps == 0 or lane.probe_mbps >= floor
     ]
+    if multi:
+        return [*multi, *kept_helpers], "adaptive hybrid (multi-WAN)"
     return [direct_lane, *kept_helpers], "adaptive hybrid"
 
 
