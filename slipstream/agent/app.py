@@ -84,7 +84,9 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                 rumps.MenuItem("Daemon API docs", callback=self.on_open_daemon),
                 rumps.MenuItem("Toggle planner", callback=self.on_toggle_planner),
             ]
-            self._refresh()
+            # Don't refresh in __init__; the submenu isn't fully attached to
+            # the NSStatusItem yet on some rumps versions. The first timer
+            # tick (1-2 seconds after launch) handles the initial poll.
 
         # ---- periodic poll ------------------------------------------------
 
@@ -97,28 +99,60 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                 jobs = self.client.list_downloads()
             except DaemonUnreachable:
                 self.title = "🚀 (off)"
-                self._rebuild_transfers([])
-                self._transfers_menu.add(
-                    rumps.MenuItem("daemon not reachable")
-                )
+                self._rebuild_transfers([], placeholder="daemon not reachable")
+                return
+            except Exception as e:  # noqa: BLE001 - never let the timer tick kill the app
+                self.title = "🚀 (err)"
+                self._rebuild_transfers([], placeholder=f"error: {e}")
                 return
 
             active = [j for j in jobs if j.get("status") == "running"]
             self.title = f"🚀 {len(active)}" if active else "🚀"
-            self._rebuild_transfers(jobs[-RECENT_TRANSFERS_LIMIT:])
+            self._rebuild_transfers(
+                jobs[-RECENT_TRANSFERS_LIMIT:], placeholder="no transfers yet"
+            )
 
-        def _rebuild_transfers(self, jobs: list[dict[str, Any]]) -> None:
-            self._transfers_menu.clear()
+        def _rebuild_transfers(
+            self, jobs: list[dict[str, Any]], placeholder: str = ""
+        ) -> None:
+            """Replace the submenu children with one MenuItem per job.
+
+            Uses an iterate+``del`` loop rather than ``.clear()`` because
+            rumps' MenuItem doesn't reliably expose ``clear()`` across
+            versions, and we never want a menu-op exception to take down
+            the app.
+            """
+            try:
+                existing = list(self._transfers_menu.keys())
+            except AttributeError:
+                existing = []
+            for key in existing:
+                try:
+                    del self._transfers_menu[key]
+                except (KeyError, AttributeError):
+                    pass
+
             if not jobs:
-                self._transfers_menu.add(rumps.MenuItem("no transfers yet"))
+                if placeholder:
+                    try:
+                        self._transfers_menu.add(rumps.MenuItem(placeholder))
+                    except Exception:  # noqa: BLE001
+                        pass
                 return
+
             for job in jobs:
                 label = _format_job(job)
 
                 def _cb(_sender: Any, j: dict[str, Any] = job) -> None:
                     self._on_click_job(j)
 
-                self._transfers_menu.add(rumps.MenuItem(label, callback=_cb))
+                try:
+                    self._transfers_menu.add(rumps.MenuItem(label, callback=_cb))
+                except Exception:  # noqa: BLE001
+                    # Duplicate label (same filename shown twice) silently
+                    # overwrites in rumps; any other failure we swallow too
+                    # so the menu never takes the app down.
+                    continue
 
         # ---- menu actions -------------------------------------------------
 
