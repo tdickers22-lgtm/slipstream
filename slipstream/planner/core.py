@@ -29,6 +29,16 @@ from .priors import PriorsStore
 TINY_BYTES = 16 * MIB
 MEDIUM_BYTES = 256 * MIB
 
+# Phase 2.3: relays slower than this fraction of the direct throughput
+# contribute less byte-count than they cost in straggler risk / chunk
+# setup. Dropping them prevents the "loopback peer" degenerate case where
+# a peer on the same uplink as direct merely steals bandwidth.
+SLOW_RELAY_DROP_FACTOR = 0.2
+# Priors are post-transfer measurements (ground truth). If they are
+# substantially higher than a small TCP-slow-start-dominated probe, trust
+# them, discounted slightly for variance.
+PRIOR_DISCOUNT = 0.8
+
 
 @dataclass
 class PlannerConfig:
@@ -122,6 +132,12 @@ def plan(
         helpers = [_apply_prior(h, intent.source_url, priors) for h in helpers]
         peers = [_apply_prior(p, intent.source_url, priors) for p in peers]
 
+    # Phase 2.3: drop relays that can't plausibly help. Skip the filter in
+    # explicit "helpers" mode - user asked for helpers, honor that.
+    if intent.mode in {"auto", "hybrid"}:
+        helpers = _filter_slow_relays(direct, helpers)
+        peers = _filter_slow_relays(direct, peers)
+
     size = intent.size_hint or 0
     candidates = list(_generate_candidates(intent.mode, size, direct, helpers, peers, cfg))
 
@@ -135,25 +151,64 @@ def plan(
 def _apply_prior(
     lane: LaneCapability | None, destination_url: str, priors: PriorsStore
 ) -> LaneCapability | None:
-    """Fill gaps in ``lane`` using a persisted prior, if present."""
+    """Merge ``lane`` probe signals with persisted priors.
+
+    Phase 2.3: priors are post-transfer ground truth, so when a prior is
+    substantially higher than the current probe (usually because TCP
+    slow-start made the probe pessimistic), trust the prior (discounted
+    slightly for variance). For RTT, we keep the current probe if
+    available because latency changes faster than throughput.
+    """
     if lane is None:
         return None
-    if lane.throughput_mbps and lane.rtt_ms:
-        return lane
     lane_id = "direct" if lane.kind == LaneKind.DIRECT else f"helper:{lane.endpoint or lane.label}"
     prior = priors.get(destination_url, lane_id)
     if prior is None:
         return lane
+
+    probe_mbps = lane.throughput_mbps or 0.0
+    prior_mbps = (prior.mbps or 0.0) * PRIOR_DISCOUNT if prior.trials >= 1 else 0.0
+    best_mbps = max(probe_mbps, prior_mbps)
+
+    best_rtt = lane.rtt_ms
+    if best_rtt is None and prior.rtt_ms:
+        best_rtt = prior.rtt_ms
+
     return LaneCapability(
         kind=lane.kind,
         label=lane.label,
         endpoint=lane.endpoint,
-        throughput_mbps=lane.throughput_mbps or (prior.mbps or None),
-        rtt_ms=lane.rtt_ms if lane.rtt_ms is not None else (prior.rtt_ms or None),
+        throughput_mbps=best_mbps or None,
+        rtt_ms=best_rtt or None,
         setup_cost_s=lane.setup_cost_s,
         trust_level=lane.trust_level,
         tags=lane.tags,
     )
+
+
+def _filter_slow_relays(
+    direct: LaneCapability | None,
+    relays: list[LaneCapability],
+    factor: float = SLOW_RELAY_DROP_FACTOR,
+) -> list[LaneCapability]:
+    """Drop relays whose throughput is too small relative to the baseline.
+
+    A relay significantly slower than the direct path is a net-negative in
+    a work-stealing queue: it takes a chunk, becomes a straggler, and
+    blocks transfer completion. The reference is direct when present; when
+    absent (helpers-only mode), fall back to the fastest relay so the
+    comparison is still meaningful.
+    """
+    if not relays:
+        return relays
+    if direct is not None and (direct.throughput_mbps or 0) > 0:
+        reference = direct.throughput_mbps
+    else:
+        reference = max((r.throughput_mbps or 0) for r in relays)
+    if reference <= 0:
+        return relays
+    floor = reference * factor
+    return [r for r in relays if (r.throughput_mbps or 0) >= floor]
 
 
 def _generate_candidates(

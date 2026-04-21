@@ -1,0 +1,153 @@
+"""Phase 2.3: prior-aware planning + slow-relay filtering."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from slipstream.constants import MIB
+from slipstream.models import DirectProbe, HelperProbe
+from slipstream.planner.core import (
+    _apply_prior,
+    _filter_slow_relays,
+    plan as planner_plan,
+)
+from slipstream.planner.models import (
+    Direction,
+    LaneCapability,
+    LaneKind,
+    TransferIntent,
+)
+from slipstream.planner.priors import PriorsStore
+
+
+def _intent(size: int, mode: str = "auto") -> TransferIntent:
+    return TransferIntent(
+        direction=Direction.DOWNLOAD,
+        source_url="https://example.com/file.bin",
+        target="/tmp/x",
+        size_hint=size,
+        mode=mode,
+    )
+
+
+def _direct(mbps: float, rtt_ms: float = 100.0) -> DirectProbe:
+    return DirectProbe(ok=True, probe_mbps=mbps, first_byte_ms=rtt_ms, score=mbps)
+
+
+def _helper(url: str, mbps: float, rtt_ms: float = 200.0) -> HelperProbe:
+    return HelperProbe(url=url, ok=True, probe_mbps=mbps, fetch_rtt_ms=rtt_ms)
+
+
+def _cap(kind: LaneKind, mbps: float, rtt_ms: float = 50.0, url: str | None = None) -> LaneCapability:
+    return LaneCapability(
+        kind=kind,
+        label=url or kind.value,
+        endpoint=url,
+        throughput_mbps=mbps,
+        rtt_ms=rtt_ms,
+    )
+
+
+class TestApplyPrior:
+    def test_prior_overrides_pessimistic_probe(self, tmp_path: Path) -> None:
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://example.com/file.bin", "direct", mbps=50.0, rtt_ms=100.0)
+        lane = _cap(LaneKind.DIRECT, mbps=5.0, rtt_ms=100.0)
+        merged = _apply_prior(lane, "https://example.com/file.bin", priors)
+        assert merged is not None
+        # prior 50 * 0.8 = 40 > probe 5; expect ~40
+        assert merged.throughput_mbps == 40.0
+
+    def test_probe_wins_when_prior_is_lower(self, tmp_path: Path) -> None:
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://example.com/file.bin", "direct", mbps=10.0, rtt_ms=100.0)
+        lane = _cap(LaneKind.DIRECT, mbps=100.0)
+        merged = _apply_prior(lane, "https://example.com/file.bin", priors)
+        assert merged is not None
+        assert merged.throughput_mbps == 100.0
+
+    def test_no_prior_returns_original(self, tmp_path: Path) -> None:
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        lane = _cap(LaneKind.DIRECT, mbps=5.0)
+        merged = _apply_prior(lane, "https://example.com/file.bin", priors)
+        assert merged is not None
+        assert merged.throughput_mbps == 5.0
+
+
+class TestFilterSlowRelays:
+    def test_drops_relay_slower_than_20_percent_of_direct(self) -> None:
+        direct = _cap(LaneKind.DIRECT, mbps=50.0)
+        relays = [
+            _cap(LaneKind.REMOTE_HELPER, mbps=20.0, url="fast"),
+            _cap(LaneKind.LOCAL_PEER, mbps=2.0, url="slow-peer"),
+        ]
+        kept = _filter_slow_relays(direct, relays)
+        labels = {r.label for r in kept}
+        assert "fast" in labels
+        assert "slow-peer" not in labels
+
+    def test_keeps_all_when_no_direct(self) -> None:
+        relays = [
+            _cap(LaneKind.REMOTE_HELPER, mbps=50.0, url="a"),
+            _cap(LaneKind.REMOTE_HELPER, mbps=5.0, url="b"),
+        ]
+        # With no direct, baseline is the fastest relay (50). Floor is 10.
+        kept = _filter_slow_relays(None, relays)
+        assert {r.label for r in kept} == {"a"}
+
+    def test_no_relays_returns_empty(self) -> None:
+        direct = _cap(LaneKind.DIRECT, mbps=50.0)
+        assert _filter_slow_relays(direct, []) == []
+
+    def test_preserves_relays_when_direct_unmeasured(self) -> None:
+        direct = LaneCapability(kind=LaneKind.DIRECT, label="direct")  # no throughput
+        relays = [_cap(LaneKind.REMOTE_HELPER, mbps=1.0, url="any")]
+        # With no direct signal and one relay, keep it.
+        kept = _filter_slow_relays(direct, relays)
+        assert len(kept) == 1
+
+
+class TestIntegration:
+    def test_loopback_peer_excluded_when_direct_prior_is_fast(
+        self, tmp_path: Path
+    ) -> None:
+        """The scenario: loopback peer probed slow; direct prior says 45 Mbps.
+
+        The peer should get dropped because 1.8 / 45 < 0.2.
+        """
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://example.com/file.bin", "direct", mbps=45.0, rtt_ms=100.0)
+        priors.update(
+            "https://example.com/file.bin",
+            "helper:http://127.0.0.1:9201",
+            mbps=3.7, rtt_ms=500.0,
+        )
+        direct = _direct(mbps=6.6)  # current pessimistic probe
+        peers = [_helper("http://127.0.0.1:9201", mbps=1.8)]
+
+        result = planner_plan(
+            intent=_intent(27 * MIB),
+            direct_probe=direct,
+            helper_probes=[],
+            peer_probes=peers,
+            priors=priors,
+        )
+        kinds = [lane.kind for lane in result.chosen.plan.lanes]
+        assert kinds == [LaneKind.DIRECT], (
+            f"expected direct-only, got {[(l.kind, l.label) for l in result.chosen.plan.lanes]}"
+        )
+
+    def test_helpers_mode_still_includes_slow_relays(self, tmp_path: Path) -> None:
+        """Explicit helpers mode: respect user's choice, don't filter."""
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        direct = _direct(mbps=50.0)
+        helpers = [_helper("https://slow.example", mbps=1.0)]
+
+        result = planner_plan(
+            intent=_intent(27 * MIB, mode="helpers"),
+            direct_probe=direct,
+            helper_probes=helpers,
+            priors=priors,
+        )
+        kinds = {lane.kind for lane in result.chosen.plan.lanes}
+        assert LaneKind.REMOTE_HELPER in kinds
