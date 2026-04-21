@@ -78,10 +78,13 @@ for H in "https://slipstream-helper-tdickers.fly.dev" \
     # Test /fetch with the user's current SLIPSTREAM_SECRET. Status 206
     # = range works, 200 = full GET returned, 401 = auth mismatch,
     # 400 = SSRF or URL reject, 502 = upstream problem, etc.
+    # Probe the helper with the ACTUAL trial URL so we test the same code
+    # path the trials will hit. Using a random public URL risks 502 from
+    # servers that return 200 OK instead of 206 Partial Content.
+    enc_url=$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$URL")
     fetch=$(curl -s --max-time 8 -o /dev/null -w "%{http_code}" \
-        -r 0-1023 \
         -H "Authorization: Bearer ${SLIPSTREAM_SECRET:-}" \
-        "$H/fetch?url=https%3A%2F%2Freleases.ubuntu.com%2F&start=0&end=1023" \
+        "$H/fetch?url=$enc_url&start=0&end=1023" \
         || echo "fail")
     echo "  $H -> health=$health fetch(auth'd)=$fetch"
 done
