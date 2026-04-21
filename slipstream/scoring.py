@@ -61,7 +61,13 @@ def choose_lanes(
     helper_lanes = [helper_probe_to_lane(p) for p in helper_probes if p.ok]
 
     if mode == "direct":
-        return ([direct_lane] if direct_lane else []), "direct mode"
+        # Phase 2.7: --mode direct skips the direct probe for speed, so
+        # ``direct_lane`` may be None here. Synthesize an unscored direct
+        # lane - the user explicitly asked for direct, they don't need
+        # probe data to make that choice.
+        if direct_lane is None:
+            direct_lane = Lane(kind="direct", label="direct")
+        return [direct_lane], "direct mode"
     if mode == "helpers":
         return helper_lanes, "helpers mode"
     if mode == "hybrid":

@@ -33,6 +33,14 @@ class TestChooseLanes:
         lanes, _ = choose_lanes("direct", 10 * MIB, direct, [_helper_probe("h1", 100)])
         assert [lane.kind for lane in lanes] == ["direct"]
 
+    def test_direct_mode_synthesizes_lane_when_probe_skipped(self) -> None:
+        """Phase 2.7: --mode direct skips the probe, so direct_probe is None.
+        choose_lanes must still return a direct lane in that case."""
+        lanes, reason = choose_lanes("direct", 100 * MIB, None, [])
+        assert len(lanes) == 1
+        assert lanes[0].kind == "direct"
+        assert reason == "direct mode"
+
     def test_helpers_mode_returns_only_helpers(self) -> None:
         direct = DirectProbe(ok=True, probe_mbps=50, score=40)
         lanes, _ = choose_lanes("helpers", 10 * MIB, direct, [_helper_probe("h1", 100)])
