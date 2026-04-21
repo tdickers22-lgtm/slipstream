@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Local integration test: origin + coordinator + helper + slipstream.
+#
+#   ./scripts/run_local_stack_test.sh           # small file, --mode auto (often direct-only)
+#   ./scripts/run_local_stack_test.sh helpers   # ~40 MiB, --mode helpers (uses relay helper)
+#
+# Artifacts:  $REPO/.slipstream-local-runs/run-<timestamp>/
+# Latest link: $REPO/.slipstream-local-runs/latest  ->  same directory
+# Summary:     .../summary.json  (for "check" without screenshots)
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO" || exit 1
+
+MODE="${1:-auto}"
+case "$MODE" in
+  auto|helpers) ;;
+  *) echo "usage: $0 [auto|helpers]"; exit 2 ;;
+esac
+
+test -f "$REPO/scripts/local_origin_range.py" || {
+  echo "missing $REPO/scripts/local_origin_range.py"
+  exit 1
+}
+command -v slipstream >/dev/null || {
+  echo "slipstream not on PATH (try: pip install -e .)"
+  exit 1
+}
+
+RUN_ROOT="$REPO/.slipstream-local-runs"
+RUN="$RUN_ROOT/run-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$RUN"
+
+if [[ "$MODE" == "helpers" ]]; then
+  MB=40
+  dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count="$MB" 2>/dev/null
+  SLIP_ARGS=(--mode helpers --chunk-size 4m)
+else
+  dd if=/dev/urandom of="$RUN/source.bin" bs=1048576 count=2 2>/dev/null
+  SLIP_ARGS=(--mode auto)
+fi
+
+export ORIGIN_FILE="$RUN/source.bin" ORIGIN_PORT=19998
+python3 "$REPO/scripts/local_origin_range.py" >"$RUN/origin.log" 2>&1 &
+PID_O=$!
+
+echo '["http://127.0.0.1:18081"]' > "$RUN/helpers.json"
+export SLIPSTREAM_TELEMETRY_FILE="$RUN/events.jsonl"
+export SLIPSTREAM_BILLING_LOG="$RUN/billing.jsonl"
+export SLIPSTREAM_TENANT_ID="local-stack-test"
+
+PORT=18081 slipstream-helper >"$RUN/helper.log" 2>&1 &
+PID_H=$!
+SLIPSTREAM_HELPERS="$RUN/helpers.json" PORT=18080 slipstream-coordinator >"$RUN/coordinator.log" 2>&1 &
+PID_C=$!
+
+cleanup() {
+  kill "$PID_O" "$PID_H" "$PID_C" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+for ((i = 1; i <= 120; i++)); do
+  curl -sf "http://127.0.0.1:19998/f.bin" -o /dev/null && break
+  sleep 0.1
+done
+for ((i = 1; i <= 120; i++)); do
+  curl -sf "http://127.0.0.1:18080/health" >/dev/null && break
+  sleep 0.1
+done
+
+URL="http://127.0.0.1:19998/f.bin"
+set +e
+SLIPSTREAM_COORDINATOR="http://127.0.0.1:18080" \
+  slipstream "$URL" -o "$RUN/download.bin" -f "${SLIP_ARGS[@]}" 2>&1 | tee "$RUN/slipstream.log"
+RC=${PIPESTATUS[0]}
+set -e
+
+ln -sfn "$RUN" "$RUN_ROOT/latest"
+
+export SCRIPT_MODE="$MODE"
+export SCRIPT_RC="$RC"
+
+python3 <<PY
+import hashlib, json, os, pathlib, re
+
+run = pathlib.Path("$RUN")
+mode = os.environ.get("SCRIPT_MODE", "auto")
+rc = int(os.environ.get("SCRIPT_RC", "1"))
+src = run / "source.bin"
+dst = run / "download.bin"
+log = (run / "slipstream.log").read_text(errors="replace") if (run / "slipstream.log").exists() else ""
+
+ok = dst.exists() and src.exists() and dst.stat().st_size == src.stat().st_size
+sha_ok = False
+if ok:
+    a, b = src.read_bytes(), dst.read_bytes()
+    sha_ok = hashlib.sha256(a).hexdigest() == hashlib.sha256(b).hexdigest()
+
+# Helper lane lines look like: lane 127.0.0.1:18081: N chunk(s)
+helper_mentions = bool(re.search(r"lane\s+[^\n]*18081", log))
+direct_only = "direct only" in log.lower() or "planner: direct only" in log.lower()
+
+events = 0
+p = run / "events.jsonl"
+if p.exists():
+    events = sum(1 for _ in p.open())
+
+bill = 0
+p = run / "billing.jsonl"
+if p.exists():
+    bill = sum(1 for _ in p.open())
+
+base_ok = bool(ok and sha_ok and rc == 0)
+overall_ok = base_ok and (helper_mentions if mode == "helpers" else True)
+
+summary = {
+    "ok": overall_ok,
+    "sha256_match": sha_ok,
+    "size_match": ok,
+    "slipstream_exit": rc,
+    "run_dir": str(run),
+    "test_mode": mode,
+    "bytes": dst.stat().st_size if dst.exists() else 0,
+    "telemetry_events": events,
+    "billing_lines": bill,
+    "log_suggests_direct_only": direct_only,
+    "log_mentions_helper_lane": helper_mentions,
+    "note": (
+        "helpers mode: ok requires a lane line containing 18081 (relay)"
+        if mode == "helpers"
+        else "auto mode on small file often skips helpers (expected)"
+    ),
+}
+(run / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+print(json.dumps(summary, indent=2))
+PY
+
+echo ""
+echo "Latest symlink: $RUN_ROOT/latest"
+echo "Summary file:   $RUN/summary.json"
+echo "Say: check local run   (assistant reads summary.json)"
