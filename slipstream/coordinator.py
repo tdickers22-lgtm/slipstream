@@ -14,9 +14,12 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from typing import Optional
+
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from .billing import billing_log_path, record_billing_event
 from .coordinator_scoring import (
     load_metadata,
     metadata_write_path,
@@ -44,6 +47,18 @@ class HelperOutcome(BaseModel):
     mbps: float | None = None
     rtt_ms: float | None = None
     error: str | None = None
+
+
+class BillingEvent(BaseModel):
+    """Metering row for fleet usage (append-only JSONL on the coordinator)."""
+
+    tenant_id: str | None = None
+    org_id: str | None = None
+    transfer_id: str | None = None
+    direction: str = "download"
+    bytes: int = 0
+    resource_url: str | None = None
+    url_sha256: str | None = None
 
 
 def _helpers_cache_key() -> str | None:
@@ -199,6 +214,36 @@ async def helpers_recommendations(
             for r in ranked
         ],
     }
+
+
+@app.post("/billing/events")
+async def billing_events(
+    event: BillingEvent,
+    authorization: Optional[str] = Header(None),
+):
+    """Append one billing JSON line when ``SLIPSTREAM_BILLING_LOG`` is set server-side.
+
+    Optional shared secret: set ``SLIPSTREAM_BILLING_TOKEN`` and send
+    ``Authorization: Bearer <token>``.
+    """
+    tok = os.environ.get("SLIPSTREAM_BILLING_TOKEN", "").strip()
+    if tok and authorization != f"Bearer {tok}":
+        raise HTTPException(401, "unauthorized")
+    if billing_log_path() is None:
+        raise HTTPException(503, "billing not configured (set SLIPSTREAM_BILLING_LOG)")
+    if not event.resource_url and not event.url_sha256:
+        raise HTTPException(400, "resource_url or url_sha256 required")
+    record_billing_event(
+        direction=event.direction,
+        bytes_total=event.bytes,
+        resource_url=event.resource_url or "",
+        url_sha256=event.url_sha256,
+        transfer_id=event.transfer_id,
+        tenant_id=event.tenant_id,
+        org_id=event.org_id,
+        extra={"ingest": "coordinator"},
+    )
+    return {"ok": True}
 
 
 @app.post("/helpers/outcomes")

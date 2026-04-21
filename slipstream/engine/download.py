@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 from tqdm import tqdm
 
+from ..billing import record_billing_event
 from ..chunking import build_chunks, choose_chunk_size
 from ..constants import (
     FETCH_TIMEOUT,
@@ -989,6 +990,12 @@ async def _run_transfer(
             )
         )
     print(f"done: {output} ({source.size} bytes)")
+    record_billing_event(
+        direction="download",
+        bytes_total=source.size,
+        resource_url=source.final_url,
+        transfer_id=transfer_id,
+    )
     return 0
 
 

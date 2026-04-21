@@ -6,6 +6,8 @@ import os
 
 import httpx
 
+from .policy.wan_graph import load_wan_policy, order_bind_addresses
+
 _DEFAULT_CONNECT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
 
 
@@ -21,7 +23,9 @@ def parse_bind_addresses() -> list[str]:
     raw = os.environ.get("SLIPSTREAM_BIND_ADDRESSES", "").strip()
     if not raw:
         return []
-    return [x.strip() for x in raw.split(",") if x.strip()]
+    addrs = [x.strip() for x in raw.split(",") if x.strip()]
+    policy = load_wan_policy()
+    return order_bind_addresses(addrs, policy)
 
 
 def make_async_client(

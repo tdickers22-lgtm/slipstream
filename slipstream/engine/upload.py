@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import httpx
 from tqdm import tqdm
 
+from ..billing import record_billing_event
 from ..chunking import build_chunks, choose_chunk_size
 from ..constants import FETCH_TIMEOUT, STREAM_CHUNK_SIZE
 from ..errors import UploadError
@@ -568,6 +569,12 @@ async def upload_file(
                     },
                 )
             )
+            record_billing_event(
+                direction="upload",
+                bytes_total=file_size,
+                resource_url=target_url,
+                transfer_id=transfer_id,
+            )
             return 0
 
         lane_labels = ", ".join(lane.label for lane in lanes)
@@ -675,6 +682,12 @@ async def upload_file(
             )
         )
         print(f"uploaded: {file_path} -> {target_url} ({file_size} bytes)")
+        record_billing_event(
+            direction="upload",
+            bytes_total=file_size,
+            resource_url=target_url,
+            transfer_id=transfer_id,
+        )
         return 0
 
     if http_client is not None:
