@@ -32,6 +32,13 @@ DEFAULT_CANDIDATES=(
     "https://ash-speed.hetzner.com/100MB.bin"
 )
 
+# For a "does v2 beat curl by a lot on big files?" test, override with e.g.:
+#   SLIPSTREAM_TRIAL_URL=https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-12.8.0-amd64-DVD-1.iso
+#   SLIPSTREAM_TRIAL_URL=https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.6.tar.xz  (~140 MB)
+#   SLIPSTREAM_TRIAL_URL=https://releases.ubuntu.com/24.04.1/ubuntu-24.04.1-live-server-amd64.iso (~3 GB, kill Ctrl+C when bored)
+# Plan for at least 3-5 minutes on anything > 500 MB; raise the curl --max-time
+# ceiling below if you're testing a multi-GB file.
+
 pick_url() {
     for candidate in "$@"; do
         code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 8 -I -L "$candidate" 2>/dev/null || echo "000")
@@ -63,13 +70,26 @@ echo "[cfg] coordinator: $COORD_URL"
 echo "[cfg] priors:     ${SLIPSTREAM_PRIORS:-$HOME/.slipstream/priors.json}"
 
 echo
-echo "--- Fly helper liveness check ---"
+echo "--- Fly helper liveness + auth check ---"
 for H in "https://slipstream-helper-tdickers.fly.dev" \
          "https://slipstream-helper-tdickers-2.fly.dev" \
          "https://slipstream-helper-tdickers-3.fly.dev"; do
-    code=$(curl -s --max-time 6 -o /dev/null -w "%{http_code}" "$H/health" || echo "fail")
-    echo "  $H -> $code"
+    health=$(curl -s --max-time 6 -o /dev/null -w "%{http_code}" "$H/health" || echo "fail")
+    # Test /fetch with the user's current SLIPSTREAM_SECRET. Status 206
+    # = range works, 200 = full GET returned, 401 = auth mismatch,
+    # 400 = SSRF or URL reject, 502 = upstream problem, etc.
+    fetch=$(curl -s --max-time 8 -o /dev/null -w "%{http_code}" \
+        -r 0-1023 \
+        -H "Authorization: Bearer ${SLIPSTREAM_SECRET:-}" \
+        "$H/fetch?url=https%3A%2F%2Freleases.ubuntu.com%2F&start=0&end=1023" \
+        || echo "fail")
+    echo "  $H -> health=$health fetch(auth'd)=$fetch"
 done
+if [ -z "${SLIPSTREAM_SECRET:-}" ]; then
+    echo "  [warn] SLIPSTREAM_SECRET is unset in this shell; planner-fly trials"
+    echo "         will send no Bearer token. If your Fly helpers require auth,"
+    echo "         helper chunks will 401 and the trial will collapse to direct."
+fi
 
 echo
 pf=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 -I "$URL" || echo "fail")
@@ -98,8 +118,10 @@ curl -s http://127.0.0.1:9201/self-probe?bytes=1024 -o "$WORK/self-probe-out" \
 
 echo
 echo "--- baseline: curl ---"
+# Override max-time via CURL_MAX_TIME=600 for multi-GB test files.
+CURL_MAX_TIME="${CURL_MAX_TIME:-180}"
 curl_start=$(python3 -c 'import time; print(time.monotonic())')
-curl -sf --max-time 180 "$URL" -o "$WORK/downloads/curl.bin"
+curl -sf --max-time "$CURL_MAX_TIME" "$URL" -o "$WORK/downloads/curl.bin"
 curl_rc=$?
 curl_end=$(python3 -c 'import time; print(time.monotonic())')
 curl_time=$(python3 -c "print(f'{${curl_end}-${curl_start}:.2f}')")
