@@ -27,3 +27,13 @@ FETCH_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
 
 DEFAULT_CHUNK_ATTEMPTS = 5
 DEFAULT_COORDINATOR = "http://localhost:8000"
+
+# Phase 2.1: when the direct path is already comfortably fast and the file is
+# not huge, probing remote helpers costs more than any plausible parallelism
+# gain. These thresholds gate an auto-mode shortcut that skips helper
+# discovery entirely below them.
+SKIP_HELPERS_FILE_SIZE_CEILING = 100 * MIB
+SKIP_HELPERS_DIRECT_MBPS_FLOOR = 50.0
+# Below this chunk floor we refuse to split further even to enable more
+# parallelism; otherwise TLS setup overhead swamps the transfer.
+MIN_PARALLEL_CHUNK = 1 * MIB

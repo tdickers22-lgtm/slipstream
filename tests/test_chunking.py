@@ -30,6 +30,30 @@ class TestChooseChunkSize:
         assert choose_chunk_size(size=1 * MIB, lane_count=1, requested=None) == 1 * MIB
 
 
+class TestAdaptiveMinForParallelism:
+    """Phase 2.1: MIN_AUTO_CHUNK must not starve multi-lane parallelism."""
+
+    def test_27mb_3lane_gets_multiple_chunks(self) -> None:
+        """Regression: 27 MB file with 3 lanes used to yield 1 chunk. Now 3."""
+        size = 27 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 3, f"expected >=3 chunks, got {chunks} (chunk_size={chunk_size})"
+
+    def test_10mb_3lane_still_splits(self) -> None:
+        size = 10 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 3
+
+    def test_single_lane_keeps_classic_min(self) -> None:
+        """Single-lane transfer has no parallelism, so classic MIN applies."""
+        from slipstream.constants import MIN_AUTO_CHUNK
+
+        chunk_size = choose_chunk_size(size=27 * MIB, lane_count=1, requested=None)
+        assert chunk_size >= min(27 * MIB, MIN_AUTO_CHUNK) - MIB  # whole-MiB rounding
+
+
 class TestBuildChunks:
     def test_all_chunks_cover_exact_range(self) -> None:
         chunks = build_chunks(size=100, chunk_size=30)

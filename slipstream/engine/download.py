@@ -13,7 +13,12 @@ import httpx
 from tqdm import tqdm
 
 from ..chunking import build_chunks, choose_chunk_size
-from ..constants import FETCH_TIMEOUT, STREAM_CHUNK_SIZE
+from ..constants import (
+    FETCH_TIMEOUT,
+    SKIP_HELPERS_DIRECT_MBPS_FLOOR,
+    SKIP_HELPERS_FILE_SIZE_CEILING,
+    STREAM_CHUNK_SIZE,
+)
 from ..errors import DownloadError
 from ..manifests.download import (
     make_manifest,
@@ -22,7 +27,7 @@ from ..manifests.download import (
     part_path_for,
     prepare_resume_state,
 )
-from ..models import HelperProbe, Lane, RangeChunk, SourceInfo
+from ..models import DirectProbe, HelperProbe, Lane, RangeChunk, SourceInfo
 from ..peers import PeerCredential, PeerRegistry, probe_peer
 from ..planner import (
     PlanningResult,
@@ -383,24 +388,29 @@ async def download(
         registry = peer_registry if peer_registry is not None else PeerRegistry.from_defaults()
 
         if mode != "direct":
-            try:
-                helpers = await _fetch_helpers_from_coordinator(
-                    probe, coordinator, source.final_url
-                )
-            except (httpx.HTTPError, ValueError) as e:
-                msg = f"coordinator unavailable ({e})"
-                helpers = []
-                if mode == "helpers" and not registry:
-                    print(f"error: {msg} and no peers configured", file=sys.stderr)
-                    return 2
-                print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
+            helpers: list[str] = []
+            skip_reason = _auto_skip_helpers_reason(mode, source.size, direct_probe)
+            if skip_reason:
+                print(f"skipping helper discovery: {skip_reason}")
+            else:
+                try:
+                    helpers = await _fetch_helpers_from_coordinator(
+                        probe, coordinator, source.final_url
+                    )
+                except (httpx.HTTPError, ValueError) as e:
+                    msg = f"coordinator unavailable ({e})"
+                    helpers = []
+                    if mode == "helpers" and not registry:
+                        print(f"error: {msg} and no peers configured", file=sys.stderr)
+                        return 2
+                    print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
 
             if helpers:
                 selected = await select_helpers(
                     probe, helpers, source.final_url, source.size, secret,
                     max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
                 )
-            elif mode == "helpers" and not registry:
+            elif mode == "helpers" and not registry and not skip_reason:
                 print("error: coordinator returned no helpers", file=sys.stderr)
                 return 2
 
@@ -450,9 +460,10 @@ async def download(
             emit_plan_selected(transfer_id, planning_result)
             print(f"planner horizon: {planning_result.horizon}")
             print(
-                f"planner expected completion: "
+                f"planner steady-state estimate: "
                 f"{planning_result.chosen.expected_seconds:.1f}s "
-                f"({planning_result.chosen.plan.rationale})"
+                f"transfer + finalize (excludes setup probes already paid) "
+                f"- plan: {planning_result.chosen.plan.rationale}"
             )
         else:
             relays = [*selected, *peer_probes]
@@ -619,6 +630,28 @@ async def _run_transfer(
         )
     print(f"done: {output} ({source.size} bytes)")
     return 0
+
+
+def _auto_skip_helpers_reason(
+    mode: str, size: int, direct_probe: DirectProbe | None
+) -> str:
+    """Return a short reason to skip helper discovery, or "" to proceed.
+
+    Only fires in ``auto`` mode. Refuses to shortcut when the user has
+    explicitly asked for ``helpers`` or ``hybrid`` - they are saying "I know
+    what I want" - or when the direct path didn't measure well enough for
+    us to have an opinion.
+    """
+    if mode != "auto":
+        return ""
+    if not direct_probe or not direct_probe.ok or direct_probe.probe_mbps <= 0:
+        return ""
+    if size <= SKIP_HELPERS_FILE_SIZE_CEILING and direct_probe.probe_mbps >= SKIP_HELPERS_DIRECT_MBPS_FLOOR:
+        return (
+            f"direct {direct_probe.probe_mbps:.0f} Mbps is already fast "
+            f"and file is {size / 1e6:.0f} MB (< {SKIP_HELPERS_FILE_SIZE_CEILING // (1024 * 1024)} MB)"
+        )
+    return ""
 
 
 async def _probe_peers(
