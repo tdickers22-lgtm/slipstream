@@ -4,9 +4,22 @@ An adaptive transfer optimizer for the long internet.
 
 Slipstream optimizes large object movement. For downloads, it probes the ordinary direct path and any configured helper paths, then fetches byte ranges through the fastest safe lanes. For uploads, it can use a direct single `PUT` for generic targets or a chunked, hashed, resumable `Content-Range` upload when the receiver is Slipstream-aware. In both directions, the goal is the same: choose the fastest safe communication lane for this file right now.
 
-The hard ceiling is your own local link: downlink for downloads, uplink for uploads. The win is converting a latency-bottlenecked single stream into a bandwidth-bottlenecked parallel transfer when the direct path leaves capacity unused. In the current 3.4 GB RIKEN-to-Montreal benchmark, three helpers delivered 102.4 Mbps median download throughput versus 48.9 Mbps with `curl`, with matching SHA-256 output.
+The hard ceiling is your own local link: downlink for downloads, uplink for uploads. The win is converting a latency-bottlenecked single stream into a bandwidth-bottlenecked parallel transfer when the direct path leaves capacity unused — specifically, when your direct path to a source is long-haul and one of your helpers is geographically closer to it.
 
-This repository includes a CLI client, a local daemon for browser/OS handoff, a helper service, a Slipstream-aware upload receiver, and a coordinator. Designed to run on a small fleet of VPS helpers.
+This repository includes a CLI client, a local daemon for browser/OS handoff, a helper service, a Slipstream-aware upload receiver, and a coordinator. It is designed to work with whatever infrastructure you have: a hobby Fly.io free-tier fleet, a $21/month three-VPS setup, LAN devices, or any combination.
+
+## What's in v2
+
+v2 replaces the v1 heuristic lane picker with a full completion-time planner and adds a set of features that make the system robust on a small/noisy helper fleet. All v2 features are opt-in via `--planner` (or `SLIPSTREAM_PLANNER=1`); the legacy v1 path is unchanged and still the default, so you can roll v2 in gradually.
+
+- **Completion-time planner.** Builds candidate plans (direct-only, each helper solo, hybrid mixes) and picks the one that minimizes estimated wall-clock time, not raw Mbps. Horizon-aware: tiny / medium / large files get different exploration budgets.
+- **LAN peer mode.** A peer is just a `slipstream-helper` running on another device in your LAN. The client discovers it via `--peer URL` (or `SLIPSTREAM_PEERS`, or `~/.slipstream/peers.json`), probes both legs (source→peer, peer→you), and treats it as a `LOCAL_PEER` lane. Loopback peers (`127.0.0.1`) are auto-detected and kept out of hybrid plans, since they share the target's uplink and can't add bandwidth.
+- **Persistent priors.** `~/.slipstream/priors.json` EMAs post-transfer throughput per `(destination host, lane)` so the planner stops from zero less often. Cache-hit bytes are excluded from prior updates so peer caches don't inflate their apparent throughput.
+- **Live replanner.** While a transfer runs, watches per-lane chunk throughput and retires lanes whose real rate is far below the fastest lane. Prevents stragglers on small/noisy helpers.
+- **Structured telemetry.** `--telemetry-file` (or `SLIPSTREAM_TELEMETRY_FILE`) writes JSONL events: `transfer.started`, `plan.selected` (with the top alternatives and expected times), `plan.replanned`, `transfer.completed`. Replayable for offline analysis.
+- **Malleable infrastructure.** Every combination of `{coordinator absent, helpers.json empty, dead helper entries, 0 peers, N peers}` works. Missing pieces degrade gracefully instead of failing.
+
+See `bench/phase2_real.sh` for a reproducible harness that exercises all four lane configurations end-to-end.
 
 ## Architecture
 
@@ -39,7 +52,8 @@ This repository includes a CLI client, a local daemon for browser/OS handoff, a 
 - **Local daemon** exposes `POST /downloads` and `POST /uploads` on `127.0.0.1:8765` so integrations can hand normal transfers to Slipstream while it is running.
 - **Helper** is a streaming proxy with an optional chunk cache: `/probe` times a small ranged fetch from the source, `/fetch?url=&start=&end=` serves a cached public chunk or issues `Range: bytes=start-end`, `/upload-probe` measures client-to-helper upload capacity, `/upload` relays chunked upload PUTs, and `/cache` reports cache hits.
 - **Receiver** accepts whole-file PUTs and Slipstream chunked PUTs, validates chunk hashes, assembles byte ranges, and finalizes the file once all ranges arrive.
-- **Coordinator** returns the list of helpers. In v1 this is a static `helpers.json`. ASN-scored, RTT-aware selection is future work.
+- **Coordinator** returns the list of helpers. Today this is a static `helpers.json`; the client does all scoring. ASN-scored, RTT-aware coordinator selection (Phase 3) is future work.
+- **Planner (v2)** runs client-side. Given probe results + persisted priors, enumerates candidate plans, scores each for expected completion time, picks the minimum, and emits telemetry. Excludes loopback peers from hybrid plans and drops relays whose measured throughput is dramatically below direct.
 
 Helpers fetch source URLs and relay upload bytes themselves, so they can see requested public download bytes and any upload bytes routed through them. Use helpers you operate or trust.
 
@@ -67,9 +81,26 @@ slipstream upload sample.txt http://localhost:8770/sample.txt --mode direct
 
 This local test won't be faster than `curl` — you need helpers *near the source* for the win. See [Deployment](#deployment).
 
-## Deployment (the $50 build)
+## Deployment
 
-Three helpers in strategic regions plus a tiny coordinator. Suggested starting footprint:
+Slipstream deploys on whatever infrastructure you have. The three common shapes, in order of cost:
+
+### Option A — Fly.io free-tier fleet (recommended starter)
+
+Each helper is a `shared-cpu-1x` Fly machine running the included `Dockerfile`. The `fly.toml` in this repo uses `min_machines_running = 1` and `auto_stop_machines = 'off'` so helpers stay warm and respond instantly to probes. One helper per region, pick regions close to the sources you typically pull from.
+
+```bash
+fly launch --copy-config --no-deploy  # uses the repo's Dockerfile + fly.toml
+fly secrets set SLIPSTREAM_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+fly deploy
+fly regions add syd  # or iad, fra, nrt, etc.
+```
+
+Repeat for each region you want a helper in, then list the resulting URLs in your `helpers.json`. Fly free-tier bandwidth is 160 GB/month outbound, which is plenty for personal use but worth watching if you start relaying everything through helpers.
+
+### Option B — Self-hosted VPSes (~$21/month)
+
+Three small VPSes in chosen regions plus a tiny coordinator:
 
 | Role          | Region           | Provider  | Approx. cost |
 | ------------- | ---------------- | --------- | ------------ |
@@ -81,6 +112,14 @@ Three helpers in strategic regions plus a tiny coordinator. Suggested starting f
 |               |                  | **Total** | **~$21/mo**  |
 
 One-time domain or subdomain setup: ~$10/year.
+
+### Option C — Zero helpers, just LAN peers
+
+Slipstream is still useful as a resumable-download CLI with LAN peer support even without any remote helpers. Install it on two or more devices on your network and use `--peer http://<lan-ip>:8001` to turn any idle device into a relay. Useful when the target device is on weak Wi-Fi but you have another machine on Ethernet.
+
+---
+
+For options A and B the helper-side setup below applies. For option C, skip to the [Usage](#usage) section.
 
 ### 1. Generate a shared secret
 
@@ -194,6 +233,12 @@ slipstream "$URL" --mode direct
 slipstream "$URL" --mode hybrid
 slipstream "$URL" --mode helpers
 
+# v2: opt into the completion-time planner, with JSONL event logging.
+slipstream "$URL" --planner --telemetry-file ~/.slipstream/events.jsonl
+
+# v2: add a LAN peer (repeatable, or set SLIPSTREAM_PEERS / ~/.slipstream/peers.json).
+slipstream "$URL" --planner --peer http://192.168.1.42:8001
+
 # Select the best N helpers after destination-specific probing. Probing runs
 # automatically when --max-helpers selects a subset of the coordinator list.
 slipstream "$URL" --max-helpers 3
@@ -286,15 +331,16 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 
 **See [docs/benchmark-playbook.md](docs/benchmark-playbook.md) for a full $0 playbook** covering Oracle Cloud signup, VM launch, firewall config, helper install, and report publication.
 
-## Limitations (v1)
+## Current limitations
 
-- **No global helper intelligence.** The coordinator still returns a static helper list; the client does active per-transfer probing and selection. Long-lived ASN/RTT telemetry is future work.
-- **Browser hook is an unpacked extension.** It gives the daemon a real click-to-Slipstream path, but packaging/signing and Firefox/Safari variants are still future work.
-- **Non-range servers use direct-only fallback.** Helpers require byte ranges because chunk writes must be offset-safe.
-- **Optimized uploads require receiver support.** Generic one-shot upload URLs use direct single `PUT`; helper/hybrid upload optimization requires a receiver that accepts `Content-Range` chunks, such as `slipstream-receiver`.
-- **Probe overhead.** Destination-specific helper scoring downloads a small byte range through each helper before the real transfer. This is worth it for large files, but not for tiny files.
-- **Cache policy is conservative.** Helpers avoid private, no-store, cookie-setting, and query-string URLs by default, so some repeat downloads will not cache unless explicitly configured.
-- **Helper trust still matters.** The client trusts helpers for relayed bytes and helpers can see upload bytes routed through them. Signed manifests and encrypted helper relays would close more of this gap.
+- **Probes are TCP-slow-start-dominated on high-RTT links.** A 256 KB probe on a ~500 ms-RTT connection measures mostly the slow-start ramp, not steady state. v2 subtracts TTFB from probe Mbps and merges with post-transfer priors, but the *first* transfer to a new destination still lacks good data. The planner compensates by falling back to direct when signals are weak.
+- **Loopback peers don't add bandwidth, only cache.** A peer at `127.0.0.1` shares your device's uplink with the direct lane, so they compete. v2 detects loopback endpoints and excludes them from hybrid plans — they remain useful for serving cached chunks on repeat transfers. For actual parallelism on a LAN, the peer needs to be on a different device.
+- **Coordinator is still static.** Returns whatever is in `helpers.json` without region/ASN/route scoring. The client does per-transfer probing and selection. Full coordinator intelligence (Phase 3) is future work.
+- **Browser hook is an unpacked extension.** Packaging/signing and Firefox/Safari variants are still future work.
+- **Non-range servers fall back to direct-only.** Helpers require byte ranges because chunk writes must be offset-safe.
+- **Optimized uploads require receiver support.** Generic one-shot upload URLs use direct single `PUT`; chunked upload requires a receiver that accepts `Content-Range`, such as the included `slipstream-receiver`.
+- **Cache policy is conservative.** Helpers avoid private, no-store, cookie-setting, and query-string URLs by default.
+- **Helper trust still matters.** Helpers see relayed bytes; LAN peer pairing currently uses the same `SLIPSTREAM_SECRET` mechanism as remote helpers. Signed manifests and encrypted relays are future work.
 
 ## Roadmap
 
@@ -307,7 +353,15 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 - [x] Local daemon plus Chromium/Brave download handoff
 - [x] Adaptive upload mode with direct/helper/hybrid lanes
 - [x] Slipstream-aware receiver for hashed resumable `Content-Range` uploads
-- [ ] ASN-scored helper selection (coordinator does the actual smart thing)
+- [x] **v2**: completion-time planner (direct / helper / peer / hybrid candidate scoring)
+- [x] **v2**: LAN peer lane with two-leg (source→peer, peer→you) probing
+- [x] **v2**: persistent priors per `(destination, lane)` with cache-aware updates
+- [x] **v2**: live replanner that retires straggler lanes mid-transfer
+- [x] **v2**: structured JSONL telemetry (`transfer.started`, `plan.selected`, `plan.replanned`, `transfer.completed`)
+- [x] **v2**: loopback-peer detection + exclusion from hybrid plans
+- [ ] mDNS auto-discovery + pairing UX for LAN peers
+- [ ] ASN-scored helper recommendations from the coordinator
+- [ ] Desktop agent (tray/menubar, transfer list, pause/resume, Finder integration)
 - [ ] Signed end-to-end manifests
 - [ ] End-to-end encrypted helper relays
 - [ ] Packaged Brave/Firefox/Safari browser extensions
