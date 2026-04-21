@@ -81,7 +81,13 @@ async def probe_helper(
         )
 
     elapsed = time.perf_counter() - t0
-    probe_mbps = received * 8 / elapsed / 1e6 if elapsed > 0 else 0.0
+    # Phase 2.2: TTFB-adjusted throughput. Relay fetch TTFB dominates on
+    # long-haul helpers (Sydney->us) so raw bytes/elapsed is a bad estimate.
+    if fetch_rtt_ms is not None and elapsed > 0:
+        transfer_elapsed = max(elapsed - (fetch_rtt_ms / 1000.0), 1e-3)
+        probe_mbps = received * 8 / transfer_elapsed / 1e6
+    else:
+        probe_mbps = received * 8 / elapsed / 1e6 if elapsed > 0 else 0.0
     scored_rtt_ms = (
         (health_rtt_ms or 0.0) + origin_rtt_ms
         if origin_rtt_ms is not None

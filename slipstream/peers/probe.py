@@ -123,6 +123,10 @@ async def probe_peer_leg_b(
     elapsed = time.perf_counter() - t0
     if received != expected or elapsed <= 0:
         return 0.0, first_byte_ms
+    # Phase 2.2: TTFB-adjusted steady-state Mbps (see probes.direct).
+    if first_byte_ms is not None:
+        transfer_elapsed = max(elapsed - (first_byte_ms / 1000.0), 1e-3)
+        return received * 8 / transfer_elapsed / 1e6, first_byte_ms
     return received * 8 / elapsed / 1e6, first_byte_ms
 
 

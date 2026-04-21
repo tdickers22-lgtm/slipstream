@@ -46,10 +46,26 @@ async def probe_direct(
             error=f"range probe short read: got {received} of {expected}",
         )
 
-    probe_mbps = received * 8 / elapsed / 1e6 if elapsed > 0 else 0.0
+    probe_mbps = _steady_mbps(received, elapsed, first_byte_ms)
     return DirectProbe(
         ok=True,
         probe_mbps=probe_mbps,
         first_byte_ms=first_byte_ms,
         score=helper_score(probe_mbps, first_byte_ms, size),
     )
+
+
+def _steady_mbps(received: int, elapsed: float, first_byte_ms: float | None) -> float:
+    """Report the *transfer* portion of the probe, not TCP/TLS setup.
+
+    Phase 2.2: on high-RTT links a 256 KB probe can be 90% startup and 10%
+    transfer, which makes the raw ``bytes / elapsed`` number wildly
+    pessimistic vs real steady-state throughput. Subtracting TTFB gives a
+    much closer estimate.
+    """
+    if elapsed <= 0:
+        return 0.0
+    if first_byte_ms is None:
+        return received * 8 / elapsed / 1e6
+    transfer_elapsed = max(elapsed - (first_byte_ms / 1000.0), 1e-3)
+    return received * 8 / transfer_elapsed / 1e6

@@ -54,6 +54,35 @@ class TestAdaptiveMinForParallelism:
         assert chunk_size >= min(27 * MIB, MIN_AUTO_CHUNK) - MIB  # whole-MiB rounding
 
 
+class TestWorkStealingHeadroom:
+    """Phase 2.2: need enough chunks that a slow lane doesn't straggle."""
+
+    def test_27mb_3lane_now_has_work_stealing_headroom(self) -> None:
+        """Regression: 27 MB / 3 lanes produced 3 chunks in Phase 2.1 -> now >=9.
+
+        With only 3 chunks a 10x-slower lane became a straggler. We need
+        enough chunks that fast lanes can drain the queue while slow lanes
+        contribute what they can.
+        """
+        size = 27 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 9, f"expected >=9 chunks, got {chunks} (chunk_size={chunk_size})"
+
+    def test_100mb_3lane_still_gets_headroom(self) -> None:
+        size = 100 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=3, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks >= 6
+
+    def test_small_fast_file_capped_at_32_chunks(self) -> None:
+        """Don't over-fragment trivially tiny files."""
+        size = 5 * MIB
+        chunk_size = choose_chunk_size(size=size, lane_count=10, requested=None)
+        chunks = size // chunk_size + (1 if size % chunk_size else 0)
+        assert chunks <= 32
+
+
 class TestBuildChunks:
     def test_all_chunks_cover_exact_range(self) -> None:
         chunks = build_chunks(size=100, chunk_size=30)

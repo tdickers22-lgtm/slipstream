@@ -36,8 +36,14 @@ def choose_chunk_size(
         return min(size, requested)
 
     lanes = max(lane_count, 1)
-    if size <= lanes * MAX_AUTO_CHUNK:
-        target_chunks = lanes
+    if size <= 100 * MIB:
+        # Small/medium files need lots of work-stealing headroom because a
+        # single slow lane with an equal-sized chunk becomes a straggler.
+        # Phase 2.2: 3x lanes (capped at 32) gives fast lanes room to
+        # drain the queue while slow lanes contribute what they can.
+        target_chunks = min(32, max(lanes * 3, 4)) if lanes > 1 else 1
+    elif size <= lanes * MAX_AUTO_CHUNK:
+        target_chunks = max(lanes * 2, 2)
     elif size <= 1024 * MIB:
         target_chunks = lanes * 2
     elif size <= 4 * 1024 * MIB:
@@ -51,25 +57,25 @@ def choose_chunk_size(
         measured_bytes = int((fastest_probe_mbps * 1e6 / 8) * target_seconds)
         raw = max(raw, measured_bytes)
 
-    effective_min = _effective_min_chunk(size, lanes)
+    effective_min = _effective_min_chunk(size, lanes, target_chunks)
     chunk_size = min(MAX_AUTO_CHUNK, max(effective_min, raw))
     chunk_size = math.ceil(chunk_size / MIB) * MIB
     return min(size, chunk_size)
 
 
-def _effective_min_chunk(size: int, lanes: int) -> int:
+def _effective_min_chunk(size: int, lanes: int, target_chunks: int) -> int:
     """The smallest chunk size we are willing to use.
 
-    For single-lane transfers we keep the classic ``MIN_AUTO_CHUNK`` floor
-    because there is no parallelism benefit to splitting smaller. For
-    multi-lane transfers we relax down to ``ceil(size / lanes)`` so every
-    lane gets at least one chunk, capped at ``MIN_PARALLEL_CHUNK`` to avoid
-    pathological over-fragmentation of very small files.
+    Single-lane transfers keep the classic ``MIN_AUTO_CHUNK`` floor (no
+    parallelism benefit). Multi-lane transfers relax down to
+    ``ceil(size / target_chunks)`` so the requested chunk count is
+    actually achievable, capped below at ``MIN_PARALLEL_CHUNK`` to avoid
+    pathological over-fragmentation.
     """
     if lanes <= 1:
         return MIN_AUTO_CHUNK
-    per_lane = math.ceil(size / lanes)
-    return max(MIN_PARALLEL_CHUNK, min(MIN_AUTO_CHUNK, per_lane))
+    per_target = math.ceil(size / max(target_chunks, 1))
+    return max(MIN_PARALLEL_CHUNK, min(MIN_AUTO_CHUNK, per_target))
 
 
 def build_chunks(size: int, chunk_size: int) -> list[RangeChunk]:
