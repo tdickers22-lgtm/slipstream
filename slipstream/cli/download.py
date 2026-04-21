@@ -9,7 +9,12 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
+from ..constants import (
+    DEFAULT_CHUNK_ATTEMPTS,
+    DEFAULT_COORDINATOR,
+    DEFAULT_PROBE_BYTES,
+    planner_enabled_from_env,
+)
 from ..engine.download import download
 from ..manifests.download import part_path_for
 from ..peers import PeerRegistry
@@ -64,9 +69,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"max attempts for a chunk across helpers before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
     p.add_argument(
-        "--planner", action="store_true",
-        default=os.environ.get("SLIPSTREAM_PLANNER", "").lower() in {"1", "true", "yes"},
-        help="use the v2 completion-time planner to pick lanes (env: SLIPSTREAM_PLANNER)",
+        "--planner",
+        action="store_true",
+        help="force planner on (overrides SLIPSTREAM_PLANNER=0)",
+    )
+    p.add_argument(
+        "--no-planner",
+        action="store_true",
+        help="use the legacy v1 lane picker (env: SLIPSTREAM_PLANNER=0)",
     )
     p.add_argument(
         "--telemetry-file",
@@ -114,13 +124,20 @@ def main() -> None:
         registry.add_url(peer_url.strip())
 
     output = Path(args.output) if args.output else Path(safe_filename(args.url))
+    use_planner = False
+    if args.no_planner:
+        use_planner = False
+    elif args.planner:
+        use_planner = True
+    else:
+        use_planner = planner_enabled_from_env()
     try:
         rc = asyncio.run(
             download(
                 args.url, output, args.coordinator, args.secret, args.force, args.mode,
                 not args.no_resume, args.max_helpers, args.chunk_size, args.probe_bytes,
                 args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
-                use_planner=args.planner,
+                use_planner=use_planner,
                 peer_registry=registry if registry else None,
                 write_receipt=args.receipt,
             )

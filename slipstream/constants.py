@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import httpx
 
 KIB = 1024
@@ -26,6 +28,18 @@ FETCH_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
 
 DEFAULT_CHUNK_ATTEMPTS = 5
 DEFAULT_COORDINATOR = "http://localhost:8000"
+
+
+def planner_enabled_from_env() -> bool:
+    """When unset, the v2 completion-time planner is enabled (blueprint default).
+
+    Set ``SLIPSTREAM_PLANNER=0`` (or ``false`` / ``no`` / ``off``) to use the
+    legacy v1 lane picker without passing ``--no-planner``.
+    """
+    v = os.environ.get("SLIPSTREAM_PLANNER", "").strip().lower()
+    if not v:
+        return True
+    return v not in {"0", "false", "no", "off"}
 
 # Phase 2.1/2.4: when the direct path is already comfortably fast and the
 # file is not huge, probing remote helpers costs more than any plausible

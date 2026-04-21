@@ -32,7 +32,7 @@ from .models import (
     TransferIntent,
 )
 from .explanation import explain_planning_result
-from .objective import ObjectiveConfig, estimate_plan
+from .objective import ObjectiveConfig, estimate_plan, objective_config_from_environment, selection_score
 from .priors import PriorMetrics, PriorsStore
 from .replanner import LaneLive, LiveReplanner, ReplanDecision, ReplannerConfig
 
@@ -45,6 +45,8 @@ __all__ = [
     "LivePlanState",
     "LiveReplanner",
     "ObjectiveConfig",
+    "objective_config_from_environment",
+    "selection_score",
     "PlanCandidate",
     "PlanEstimate",
     "PlannerConfig",

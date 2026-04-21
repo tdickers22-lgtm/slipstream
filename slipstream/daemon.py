@@ -33,7 +33,7 @@ class DownloadRequest(BaseModel):
     max_helpers: int = 0
     chunk_size: int | None = None
     probe_bytes: int = DEFAULT_PROBE_BYTES
-    planner: bool = False  # opt into the v2 completion-time planner
+    planner: bool = True  # v2 completion-time planner (set false for legacy v1)
     receipt: bool = False
 
 
@@ -48,7 +48,7 @@ class UploadRequest(BaseModel):
     max_helpers: int = 0
     chunk_size: int | None = None
     probe_bytes: int = DEFAULT_PROBE_BYTES
-    planner: bool = False
+    planner: bool = True
     receipt: bool = False
 
 

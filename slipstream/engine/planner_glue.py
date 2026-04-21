@@ -21,6 +21,7 @@ from ..planner import (
     PriorsStore,
     ReplannerConfig,
     explain_planning_result,
+    selection_score,
 )
 from ..telemetry import Event, EventKind, TelemetryEmitter, get_emitter
 
@@ -94,7 +95,7 @@ def emit_plan_selected(
 ) -> None:
     """Log the chosen plan plus the top alternatives considered."""
     emitter = emitter or get_emitter()
-    top = sorted(result.candidates, key=lambda e: e.expected_seconds)[:5]
+    top = sorted(result.candidates, key=selection_score)[:5]
     emitter.emit(
         Event(
             kind=EventKind.PLAN_SELECTED,
@@ -105,6 +106,8 @@ def emit_plan_selected(
                 "chosen": {
                     "rationale": result.chosen.plan.rationale,
                     "expected_seconds": result.chosen.expected_seconds,
+                    "robust_seconds": result.chosen.robust_seconds,
+                    "variance_seconds": result.chosen.variance_seconds,
                     "lanes": [_lane_payload(lane) for lane in result.chosen.plan.lanes],
                     "breakdown": result.chosen.breakdown,
                     "confidence": result.chosen.confidence,
@@ -113,6 +116,7 @@ def emit_plan_selected(
                     {
                         "rationale": e.plan.rationale,
                         "expected_seconds": e.expected_seconds,
+                        "robust_seconds": e.robust_seconds,
                         "lanes": [_lane_payload(lane) for lane in e.plan.lanes],
                     }
                     for e in top

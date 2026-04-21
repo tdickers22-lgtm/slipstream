@@ -10,7 +10,7 @@ This repository includes a CLI client, a local daemon for browser/OS handoff, a 
 
 ## What's in v2
 
-v2 replaces the v1 heuristic lane picker with a full completion-time planner and adds a set of features that make the system robust on a small/noisy helper fleet. All v2 features are opt-in via `--planner` (or `SLIPSTREAM_PLANNER=1`); the legacy v1 path is unchanged and still the default, so you can roll v2 in gradually.
+v2 replaces the v1 heuristic lane picker with a full completion-time planner and adds a set of features that make the system robust on a small/noisy helper fleet. **The v2 planner is the default** for the CLI, uploads, and daemon jobs. Use `--no-planner` or `SLIPSTREAM_PLANNER=0` to force the legacy v1 lane picker (for benchmarking or A/B tests).
 
 - **Completion-time planner.** Builds candidate plans (direct-only, each helper solo, hybrid mixes) and picks the one that minimizes estimated wall-clock time, not raw Mbps. Horizon-aware: tiny / medium / large files get different exploration budgets.
 - **LAN peer mode.** A peer is just a `slipstream-helper` running on another device in your LAN. The client discovers it via `--peer URL` (or `SLIPSTREAM_PEERS`, or `~/.slipstream/peers.json`), probes both legs (source→peer, peer→you), and treats it as a `LOCAL_PEER` lane. Loopback peers (`127.0.0.1`) are auto-detected and kept out of hybrid plans, since they share the target's uplink and can't add bandwidth.
@@ -20,6 +20,8 @@ v2 replaces the v1 heuristic lane picker with a full completion-time planner and
 - **Malleable infrastructure.** Every combination of `{coordinator absent, helpers.json empty, dead helper entries, 0 peers, N peers}` works. Missing pieces degrade gracefully instead of failing.
 
 See `bench/phase2_real.sh` for a reproducible harness that exercises all four lane configurations end-to-end.
+
+**Blueprint mapping:** [docs/blueprint-coverage.md](docs/blueprint-coverage.md) lists PDF sections vs code. **Risk-aware planning:** set `SLIPSTREAM_PLANNER_RISK_LAMBDA` (e.g. `0.15`) to rank plans by mean time plus λ·√Var(T) when probe noise is high (see `slipstream/planner/objective.py`).
 
 ## Architecture
 
@@ -311,8 +313,10 @@ slipstream "$URL" --mode direct
 slipstream "$URL" --mode hybrid
 slipstream "$URL" --mode helpers
 
-# v2: opt into the completion-time planner, with JSONL event logging.
-slipstream "$URL" --planner --telemetry-file ~/.slipstream/events.jsonl
+# v2 planner is on by default; JSONL event logging (optional).
+slipstream "$URL" --telemetry-file ~/.slipstream/events.jsonl
+# Legacy v1 lane picker only:
+# slipstream "$URL" --no-planner
 
 # v2: add a LAN peer (repeatable, or set SLIPSTREAM_PEERS / ~/.slipstream/peers.json).
 slipstream "$URL" --planner --peer http://192.168.1.42:8001

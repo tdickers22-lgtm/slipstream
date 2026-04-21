@@ -163,3 +163,16 @@ class TestEstimatePlan:
             config=cfg_no_e,
         )
         assert three.expected_seconds == pytest.approx(three_without.expected_seconds + 0.10)
+
+    def test_risk_lambda_inflates_robust_score(self) -> None:
+        plan = PlanCandidate(lanes=(_helper("h1", 50, 60), _helper("h2", 50, 60)))
+        size = 200 * 1024 * 1024
+        mean = estimate_plan(plan, size_bytes=size)
+        risky = estimate_plan(
+            plan,
+            size_bytes=size,
+            config=ObjectiveConfig(risk_lambda=1.0, unknown_rtt_ms=50.0, unknown_mbps=100.0),
+        )
+        assert risky.robust_seconds is not None
+        assert risky.robust_seconds >= mean.expected_seconds
+        assert risky.variance_seconds > 0.0

@@ -88,6 +88,9 @@ class PlanEstimate:
     plan: PlanCandidate
     expected_seconds: float
     variance_seconds: float = 0.0
+    #: Mean completion time plus risk aversion λ·√Var(T); used to rank candidates.
+    #: ``None`` means callers should fall back to :attr:`expected_seconds`.
+    robust_seconds: float | None = None
     confidence: float = 0.5
     breakdown: dict[str, float] = field(default_factory=dict)
 

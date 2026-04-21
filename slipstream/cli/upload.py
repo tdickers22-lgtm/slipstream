@@ -8,7 +8,12 @@ import os
 import sys
 from pathlib import Path
 
-from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
+from ..constants import (
+    DEFAULT_CHUNK_ATTEMPTS,
+    DEFAULT_COORDINATOR,
+    DEFAULT_PROBE_BYTES,
+    planner_enabled_from_env,
+)
 from ..engine.upload import upload_file
 from ..manifests.upload import upload_manifest_path_for
 from ..peers import PeerRegistry
@@ -74,9 +79,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"max attempts for an upload chunk before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
     p.add_argument(
-        "--planner", action="store_true",
-        default=os.environ.get("SLIPSTREAM_PLANNER", "").lower() in {"1", "true", "yes"},
-        help="use the v2 completion-time planner to pick lanes (env: SLIPSTREAM_PLANNER)",
+        "--planner",
+        action="store_true",
+        help="force planner on (overrides SLIPSTREAM_PLANNER=0)",
+    )
+    p.add_argument(
+        "--no-planner",
+        action="store_true",
+        help="use the legacy v1 lane picker (env: SLIPSTREAM_PLANNER=0)",
     )
     p.add_argument(
         "--telemetry-file",
@@ -112,6 +122,13 @@ def upload_cli_main(argv: list[str] | None = None) -> None:
     for peer_url in args.peer or []:
         registry.add_url(peer_url.strip())
 
+    if args.no_planner:
+        use_planner = False
+    elif args.planner:
+        use_planner = True
+    else:
+        use_planner = planner_enabled_from_env()
+
     try:
         rc = asyncio.run(
             upload_file(
@@ -119,7 +136,7 @@ def upload_cli_main(argv: list[str] | None = None) -> None:
                 args.mode, not args.no_resume, args.max_helpers, args.chunk_size,
                 args.probe_bytes, args.chunk_attempts, args.upload_protocol,
                 args.upload_header, args.content_type,
-                use_planner=args.planner,
+                use_planner=use_planner,
                 write_receipt=args.receipt,
                 peer_registry=registry if registry else None,
             )

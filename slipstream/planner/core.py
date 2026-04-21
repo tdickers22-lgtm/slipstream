@@ -27,7 +27,7 @@ from .models import (
     PlanEstimate,
     TransferIntent,
 )
-from .objective import ObjectiveConfig, estimate_plan
+from .objective import ObjectiveConfig, estimate_plan, objective_config_from_environment, selection_score
 from .priors import PriorsStore
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
@@ -205,9 +205,10 @@ def plan(
     size = intent.size_hint or 0
     candidates = list(_generate_candidates(intent.mode, size, directs, helpers, peers, cfg))
 
+    obj = objective_config_from_environment(cfg.objective)
     estimates = tuple(
         estimate_plan(
-            c, size, device=device, config=cfg.objective, direction=intent.direction
+            c, size, device=device, config=obj, direction=intent.direction
         )
         for c in candidates
     )
@@ -269,9 +270,10 @@ def plan_upload(
     size = intent.size_hint or 0
     directs_u: list[LaneCapability] = [direct] if direct else []
     candidates = list(_generate_candidates(intent.mode, size, directs_u, helpers, [], cfg))
+    obj = objective_config_from_environment(cfg.objective)
     estimates = tuple(
         estimate_plan(
-            c, size, device=device, config=cfg.objective, direction=Direction.UPLOAD
+            c, size, device=device, config=obj, direction=Direction.UPLOAD
         )
         for c in candidates
     )
@@ -453,9 +455,14 @@ def _select(
     """
     if not estimates:
         empty = PlanCandidate(lanes=(), rationale="no lanes available")
-        return PlanEstimate(plan=empty, expected_seconds=float("inf"), confidence=0.0)
+        return PlanEstimate(
+            plan=empty,
+            expected_seconds=float("inf"),
+            robust_seconds=float("inf"),
+            confidence=0.0,
+        )
 
-    ranked = sorted(estimates, key=lambda e: e.expected_seconds)
+    ranked = sorted(estimates, key=selection_score)
     best = ranked[0]
     if direct is None:
         return best
@@ -472,7 +479,7 @@ def _select(
                 for lane in e.plan.lanes
             )
         ),
-        key=lambda e: e.expected_seconds,
+        key=selection_score,
         default=None,
     )
     if helpers_only is not None and best is not helpers_only:
@@ -484,8 +491,8 @@ def _select(
         # advantage is real (sub-10s transfers).
         if (
             best_has_direct
-            and best.expected_seconds > 5.0
-            and helpers_only.expected_seconds <= best.expected_seconds * 2.0
+            and selection_score(best) > 5.0
+            and selection_score(helpers_only) <= selection_score(best) * 2.0
         ):
             best = helpers_only
 
@@ -500,7 +507,7 @@ def _select(
     if direct_only is None:
         return best
 
-    threshold = direct_only.expected_seconds * (1 - cfg.min_expected_improvement)
-    if best is direct_only or best.expected_seconds <= threshold:
+    threshold = selection_score(direct_only) * (1 - cfg.min_expected_improvement)
+    if best is direct_only or selection_score(best) <= threshold:
         return best
     return direct_only
