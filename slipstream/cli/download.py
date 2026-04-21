@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from ..constants import DEFAULT_CHUNK_ATTEMPTS, DEFAULT_COORDINATOR, DEFAULT_PROBE_BYTES
 from ..engine.download import download
 from ..manifests.download import part_path_for
+from ..peers import PeerRegistry
 from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size, safe_filename
 from .upload import upload_cli_main
@@ -68,6 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("SLIPSTREAM_TELEMETRY_FILE", ""),
         help="append JSONL planner/engine events to this file (env: SLIPSTREAM_TELEMETRY_FILE)",
     )
+    p.add_argument(
+        "--peer", action="append", default=[],
+        help="LAN peer URL to use as a helper (repeatable); also env SLIPSTREAM_PEERS",
+    )
     return p
 
 
@@ -82,6 +87,10 @@ def main() -> None:
     if args.telemetry_file:
         set_emitter(JSONLEmitter(args.telemetry_file))
 
+    registry = PeerRegistry.from_defaults()
+    for peer_url in args.peer or []:
+        registry.add_url(peer_url.strip())
+
     output = Path(args.output) if args.output else Path(safe_filename(args.url))
     try:
         rc = asyncio.run(
@@ -90,6 +99,7 @@ def main() -> None:
                 not args.no_resume, args.max_helpers, args.chunk_size, args.probe_bytes,
                 args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
                 use_planner=args.planner,
+                peer_registry=registry if registry else None,
             )
         )
     except KeyboardInterrupt:

@@ -17,6 +17,7 @@ from .core import (
     direct_lane_from_probe,
     helper_lane_from_probe,
     horizon_for,
+    peer_lane_from_probe,
     plan,
 )
 from .models import (
@@ -55,5 +56,6 @@ __all__ = [
     "estimate_plan",
     "helper_lane_from_probe",
     "horizon_for",
+    "peer_lane_from_probe",
     "plan",
 ]

@@ -84,6 +84,19 @@ def helper_lane_from_probe(probe: HelperProbe) -> LaneCapability:
     )
 
 
+def peer_lane_from_probe(probe: HelperProbe) -> LaneCapability:
+    """Convert a LAN peer HelperProbe (from TwoLegProbe.to_helper_probe()) into a lane."""
+    return LaneCapability(
+        kind=LaneKind.LOCAL_PEER,
+        label=f"peer:{helper_label(probe.url)}",
+        endpoint=probe.url,
+        throughput_mbps=probe.probe_mbps or None,
+        rtt_ms=probe.fetch_rtt_ms or probe.origin_rtt_ms,
+        trust_level="peer",
+        tags=(probe.region,) if probe.region else ("lan-peer",),
+    )
+
+
 def plan(
     intent: TransferIntent,
     direct_probe: DirectProbe | None,
@@ -91,18 +104,26 @@ def plan(
     device: DeviceContext | None = None,
     priors: PriorsStore | None = None,
     config: PlannerConfig | None = None,
+    peer_probes: list[HelperProbe] | None = None,
 ) -> PlanningResult:
-    """Pick the completion-time-minimizing plan for the given probes."""
+    """Pick the completion-time-minimizing plan for the given probes.
+
+    ``peer_probes`` are HelperProbe objects produced by ``probe_peer(...)``
+    via :meth:`TwoLegProbe.to_helper_probe`, so they carry the bottleneck-leg
+    throughput already. They are modeled as LOCAL_PEER lanes.
+    """
     cfg = config or PlannerConfig()
     direct = direct_lane_from_probe(direct_probe)
     helpers = [helper_lane_from_probe(p) for p in helper_probes if p.ok]
+    peers = [peer_lane_from_probe(p) for p in (peer_probes or []) if p.ok]
 
     if priors is not None:
         direct = _apply_prior(direct, intent.source_url, priors)
         helpers = [_apply_prior(h, intent.source_url, priors) for h in helpers]
+        peers = [_apply_prior(p, intent.source_url, priors) for p in peers]
 
     size = intent.size_hint or 0
-    candidates = list(_generate_candidates(intent.mode, size, direct, helpers, cfg))
+    candidates = list(_generate_candidates(intent.mode, size, direct, helpers, peers, cfg))
 
     estimates = tuple(
         estimate_plan(c, size, device=device, config=cfg.objective) for c in candidates
@@ -140,46 +161,63 @@ def _generate_candidates(
     size: int,
     direct: LaneCapability | None,
     helpers: list[LaneCapability],
+    peers: list[LaneCapability],
     cfg: PlannerConfig,
 ):
-    """Yield PlanCandidates compatible with the user-requested ``mode``."""
+    """Yield PlanCandidates compatible with the user-requested ``mode``.
+
+    Peers are treated as a first-class lane source: in ``helpers`` mode they
+    are pooled with remote helpers; in ``auto``/``hybrid`` they join hybrid
+    candidates and can stand alone.
+    """
+    relays = [*helpers, *peers]
+
     if mode == "direct":
         if direct:
             yield PlanCandidate(lanes=(direct,), rationale="direct mode")
         return
     if mode == "helpers":
-        if helpers:
-            yield PlanCandidate(lanes=tuple(helpers), rationale="helpers mode: all available")
-            for helper in helpers:
-                yield PlanCandidate(lanes=(helper,), rationale=f"helpers mode: {helper.label} solo")
+        if relays:
+            yield PlanCandidate(lanes=tuple(relays), rationale="helpers mode: all relays")
+            for relay in relays:
+                yield PlanCandidate(
+                    lanes=(relay,),
+                    rationale=f"helpers mode: {relay.label} solo",
+                )
         return
 
-    # auto / hybrid: explore direct-only, each helper-solo, and hybrids.
+    # auto / hybrid: explore direct-only, each relay-solo, and hybrids.
     horizon = horizon_for(size)
     if direct:
         yield PlanCandidate(lanes=(direct,), rationale="direct only")
 
-    for helper in helpers:
-        yield PlanCandidate(lanes=(helper,), rationale=f"helper solo: {helper.label}")
+    for relay in relays:
+        yield PlanCandidate(lanes=(relay,), rationale=f"{relay.kind.value} solo: {relay.label}")
 
-    if mode in {"auto", "hybrid"} and helpers:
-        best_helpers = sorted(
-            helpers, key=lambda h: h.throughput_mbps or 0.0, reverse=True
-        )[: cfg.max_hybrid_helpers]
+    if mode in {"auto", "hybrid"} and relays:
+        best = sorted(relays, key=lambda r: r.throughput_mbps or 0.0, reverse=True)[
+            : cfg.max_hybrid_helpers
+        ]
+        if peers:
+            best_peer = max(peers, key=lambda p: p.throughput_mbps or 0.0)
+            if best_peer not in best:
+                best = [best_peer, *[r for r in best if r is not best_peer]][
+                    : cfg.max_hybrid_helpers
+                ]
         if direct:
             if horizon != "tiny":
                 yield PlanCandidate(
-                    lanes=(direct, *best_helpers),
-                    rationale="hybrid: direct + top helpers",
+                    lanes=(direct, *best),
+                    rationale="hybrid: direct + top relays",
                 )
-            if horizon == "large" and len(best_helpers) >= 2:
+            if horizon == "large" and len(best) >= 2:
                 yield PlanCandidate(
-                    lanes=(direct, *best_helpers[:2]),
-                    rationale="hybrid: direct + top 2 helpers",
+                    lanes=(direct, *best[:2]),
+                    rationale="hybrid: direct + top 2 relays",
                 )
         yield PlanCandidate(
-            lanes=tuple(best_helpers),
-            rationale=f"helpers: top {len(best_helpers)}",
+            lanes=tuple(best),
+            rationale=f"relays: top {len(best)}",
         )
 
 

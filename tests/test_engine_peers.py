@@ -1,0 +1,62 @@
+"""Engine-level tests for peer-aware download paths."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from slipstream.engine.download import _lane_request, _probe_peers
+from slipstream.engine.planner_glue import plan_to_engine_lanes
+from slipstream.errors import DownloadError
+from slipstream.models import Lane
+from slipstream.peers.registry import PeerRegistry
+from slipstream.planner.models import LaneCapability, LaneKind, PlanCandidate
+
+
+def test_plan_to_engine_lanes_includes_peer_kind() -> None:
+    plan = PlanCandidate(
+        lanes=(
+            LaneCapability(kind=LaneKind.DIRECT, label="direct"),
+            LaneCapability(
+                kind=LaneKind.LOCAL_PEER, label="peer:laptop",
+                endpoint="http://127.0.0.1:8001", throughput_mbps=200,
+            ),
+        )
+    )
+    lanes = plan_to_engine_lanes(plan)
+    assert [lane.kind for lane in lanes] == ["direct", "peer"]
+    assert lanes[1].helper_url == "http://127.0.0.1:8001"
+
+
+def test_lane_request_for_peer_uses_fetch_endpoint() -> None:
+    peer = Lane(kind="peer", label="peer:laptop", helper_url="http://127.0.0.1:8001")
+    url, params, headers, require_206 = _lane_request(peer, "https://origin/x", 0, 1023, secret="")
+    assert url.endswith("/fetch")
+    assert params == {"url": "https://origin/x", "start": 0, "end": 1023}
+    assert require_206 is False
+
+
+def test_lane_request_for_peer_without_url_raises() -> None:
+    peer = Lane(kind="peer", label="peer:laptop", helper_url=None)
+    with pytest.raises(DownloadError):
+        _lane_request(peer, "https://origin/x", 0, 1023, secret="")
+
+
+@pytest.mark.asyncio
+async def test_probe_peers_handles_unreachable_gracefully() -> None:
+    registry = PeerRegistry()
+    registry.add_url("http://127.0.0.1:1")  # very unlikely to be listening
+    async with httpx.AsyncClient(timeout=2.0) as client:
+        probes = await _probe_peers(
+            client, registry, "https://origin.example/x", 1024, 256
+        )
+    assert probes == []
+
+
+@pytest.mark.asyncio
+async def test_probe_peers_empty_registry_returns_empty() -> None:
+    async with httpx.AsyncClient() as client:
+        probes = await _probe_peers(
+            client, PeerRegistry(), "https://origin.example/x", 1024, 256
+        )
+    assert probes == []

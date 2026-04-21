@@ -426,6 +426,33 @@ async def cache_status(
     }
 
 
+@app.get("/self-probe")
+async def self_probe(
+    bytes: int = Query(262144, ge=1, le=MAX_PROBE_BYTES),
+    authorization: Optional[str] = Header(None),
+):
+    """Serve ``bytes`` zero bytes so a client can measure the LAN leg.
+
+    LAN peers use this to let a target device measure ``peer -> target``
+    throughput in isolation from any source-side bottleneck.
+    """
+    _require_auth(authorization)
+
+    async def zeros():
+        remaining = bytes
+        while remaining > 0:
+            chunk = b"\0" * min(STREAM_CHUNK_SIZE, remaining)
+            remaining -= len(chunk)
+            yield chunk
+            await asyncio.sleep(0)
+
+    return StreamingResponse(
+        zeros(),
+        media_type="application/octet-stream",
+        headers={"Content-Length": str(bytes)},
+    )
+
+
 @app.post("/upload-probe")
 async def upload_probe(
     request: Request,

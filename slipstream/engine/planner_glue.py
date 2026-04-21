@@ -55,6 +55,17 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                     region=cap.tags[0] if cap.tags else None,
                 )
             )
+        elif cap.kind == LaneKind.LOCAL_PEER:
+            lanes.append(
+                Lane(
+                    kind="peer",
+                    label=cap.label,
+                    helper_url=cap.endpoint,
+                    probe_mbps=cap.throughput_mbps or 0.0,
+                    score=0.0,
+                    region=cap.tags[0] if cap.tags else None,
+                )
+            )
     return lanes
 
 

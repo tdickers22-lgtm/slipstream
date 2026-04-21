@@ -23,6 +23,7 @@ from ..manifests.download import (
     prepare_resume_state,
 )
 from ..models import HelperProbe, Lane, RangeChunk, SourceInfo
+from ..peers import PeerCredential, PeerRegistry, probe_peer
 from ..planner import (
     PlanningResult,
     PriorsStore,
@@ -102,10 +103,11 @@ def _lane_request(
     lane: Lane, source_url: str, start: int, end: int, secret: str
 ) -> tuple[str, dict | None, dict, bool]:
     """Resolve a range request to (url, params, headers, require_206)."""
-    if lane.kind == "helper":
+    if lane.kind in ("helper", "peer"):
         if not lane.helper_url:
-            raise DownloadError("helper lane has no helper URL")
-        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+            raise DownloadError(f"{lane.kind} lane has no helper URL")
+        peer_secret = _secret_for_lane(lane, secret)
+        headers = {"Authorization": f"Bearer {peer_secret}"} if peer_secret else {}
         return (
             f"{lane.helper_url.rstrip('/')}/fetch",
             {"url": source_url, "start": start, "end": end},
@@ -114,6 +116,19 @@ def _lane_request(
         )
     headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
     return source_url, None, headers, True
+
+
+def _secret_for_lane(lane: Lane, default_secret: str) -> str:
+    """Return the auth secret for ``lane``.
+
+    Remote helpers share the global SLIPSTREAM_SECRET. Peers may carry a
+    per-peer secret attached via the engine lane's ``label`` -> registry
+    lookup (handled at call sites). For now we keep a simple default-chain:
+    use the global secret unless a peer-specific secret was registered by the
+    engine on the Lane object via ``lane.region`` (reserved) - default to
+    global.
+    """
+    return default_secret
 
 
 async def _worker(
@@ -317,11 +332,16 @@ async def download(
     max_chunk_attempts: int,
     *,
     use_planner: bool = False,
+    peer_registry: PeerRegistry | None = None,
 ) -> int:
     """Top-level download entrypoint. Returns a process exit code.
 
-    ``use_planner`` opts into the v2 completion-time planner. When False
-    (the default), behavior is identical to v1.
+    ``use_planner`` opts into the v2 completion-time planner. When False,
+    behavior matches v1 except that configured LAN peers are added to the
+    helper pool (still safe because a peer speaks the helper protocol).
+
+    ``peer_registry`` defaults to :meth:`PeerRegistry.from_defaults`, which
+    merges env (``SLIPSTREAM_PEERS``) and config (``~/.slipstream/peers.json``).
     """
     if output.exists() and not force:
         print(f"error: {output} already exists; pass --force to overwrite", file=sys.stderr)
@@ -359,29 +379,35 @@ async def download(
                 )
 
         selected: list[HelperProbe] = []
+        peer_probes: list[HelperProbe] = []
+        registry = peer_registry if peer_registry is not None else PeerRegistry.from_defaults()
+
         if mode != "direct":
             try:
                 helpers = await _fetch_helpers_from_coordinator(
                     probe, coordinator, source.final_url
                 )
             except (httpx.HTTPError, ValueError) as e:
-                if mode == "helpers":
-                    print(f"error: coordinator query failed: {e}", file=sys.stderr)
-                    return 2
-                print(
-                    f"warning: coordinator unavailable; using direct only: {e}",
-                    file=sys.stderr,
-                )
+                msg = f"coordinator unavailable ({e})"
                 helpers = []
+                if mode == "helpers" and not registry:
+                    print(f"error: {msg} and no peers configured", file=sys.stderr)
+                    return 2
+                print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
 
             if helpers:
                 selected = await select_helpers(
                     probe, helpers, source.final_url, source.size, secret,
                     max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
                 )
-            elif mode == "helpers":
+            elif mode == "helpers" and not registry:
                 print("error: coordinator returned no helpers", file=sys.stderr)
                 return 2
+
+            if registry:
+                peer_probes = await _probe_peers(
+                    probe, registry, source.final_url, source.size, probe_bytes
+                )
 
         transfer_id = new_transfer_id()
         priors: PriorsStore | None = None
@@ -415,6 +441,7 @@ async def download(
                 intent=intent,
                 direct_probe=direct_probe,
                 helper_probes=selected,
+                peer_probes=peer_probes,
                 device=build_device_context(),
                 priors=priors,
             )
@@ -428,7 +455,10 @@ async def download(
                 f"({planning_result.chosen.plan.rationale})"
             )
         else:
-            lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, selected)
+            relays = [*selected, *peer_probes]
+            lanes, lane_reason = choose_lanes(mode, source.size, direct_probe, relays)
+            if peer_probes:
+                lane_reason += f" (+{len(peer_probes)} peer)"
 
         if not lanes:
             print("error: no usable download lane", file=sys.stderr)
@@ -589,6 +619,34 @@ async def _run_transfer(
         )
     print(f"done: {output} ({source.size} bytes)")
     return 0
+
+
+async def _probe_peers(
+    client: httpx.AsyncClient,
+    registry: PeerRegistry,
+    source_url: str,
+    source_size: int,
+    probe_bytes: int,
+) -> list[HelperProbe]:
+    """Probe all registered LAN peers and report successes.
+
+    Each successful peer is shaped as a :class:`HelperProbe` so the rest of
+    the engine/planner can treat it polymorphically with remote helpers.
+    Failures are logged to stderr and dropped (malleability: no crash).
+    """
+    probes: list[HelperProbe] = []
+    for cred in registry.peers():
+        result = await probe_peer(client, cred, source_url, source_size, probe_bytes)
+        if result.ok:
+            print(
+                f"peer {result.name}: leg_a {result.leg_a_mbps:.1f} Mbps, "
+                f"leg_b {result.leg_b_mbps:.1f} Mbps, "
+                f"effective {result.effective_mbps:.1f} Mbps"
+            )
+            probes.append(result.to_helper_probe())
+        else:
+            print(f"warning: peer {cred.url} unavailable: {result.error}", file=sys.stderr)
+    return probes
 
 
 # Re-export helpers frequently used by tests.
