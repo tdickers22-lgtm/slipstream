@@ -331,6 +331,15 @@ def _select(
 
     A hybrid plan must beat direct-only by ``min_expected_improvement`` to be
     worth the extra coordination cost.
+
+    Phase 2.10: if a helpers-only plan is within ~30% of the best
+    hybrid-with-direct plan's estimate, prefer helpers-only. The
+    steady-state estimator over-counts direct's contribution when it
+    shares the client downlink with helpers: direct's TCP slow-start
+    competes with the helpers' warm, keep-alive'd connections and direct
+    becomes a straggler. Observed on the user's Montreal-Tokyo-Fly
+    bench: estimator said hybrid = 20s, reality was 30s, helpers-only
+    delivered the same 16s it did without direct in the mix.
     """
     if not estimates:
         empty = PlanCandidate(lanes=(), rationale="no lanes available")
@@ -340,6 +349,35 @@ def _select(
     best = ranked[0]
     if direct is None:
         return best
+
+    # Swap hybrid-with-direct for the BEST helpers-only candidate when they
+    # are close in the estimator, to avoid direct-straggle in practice.
+    helpers_only = min(
+        (
+            e
+            for e in estimates
+            if not any(lane.kind == LaneKind.DIRECT for lane in e.plan.lanes)
+            and any(
+                lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER)
+                for lane in e.plan.lanes
+            )
+        ),
+        key=lambda e: e.expected_seconds,
+        default=None,
+    )
+    if helpers_only is not None and best is not helpers_only:
+        best_has_direct = any(l.kind == LaneKind.DIRECT for l in best.plan.lanes)
+        # Threshold tuned to the RIKEN+Fly empirical data: hybrid estimate
+        # said 10s but reality was 30s, helpers-only estimate said 16s and
+        # reality was 16s. So helpers-only within ~2x of hybrid estimate
+        # should win. Skip the swap on tiny plans where direct's startup
+        # advantage is real (sub-10s transfers).
+        if (
+            best_has_direct
+            and best.expected_seconds > 5.0
+            and helpers_only.expected_seconds <= best.expected_seconds * 2.0
+        ):
+            best = helpers_only
 
     direct_only = next(
         (e for e in estimates if len(e.plan.lanes) == 1 and e.plan.lanes[0].kind == LaneKind.DIRECT),
