@@ -143,7 +143,24 @@ run_trial direct-only        --mode direct
 run_trial legacy-with-peer   --mode auto --peer http://127.0.0.1:9201
 run_trial planner-with-peer  --mode auto --planner --peer http://127.0.0.1:9201
 
-echo '["https://slipstream-helper-tdickers.fly.dev"]' > "$WORK/live-helpers.json"
+# Probe each Fly helper and only include the reachable ones. Shows the
+# user their actual fleet state before trials run.
+LIVE=()
+for H in "https://slipstream-helper-tdickers.fly.dev" \
+         "https://slipstream-helper-tdickers-2.fly.dev" \
+         "https://slipstream-helper-tdickers-3.fly.dev"; do
+    if curl -s --max-time 5 -o /dev/null -w "%{http_code}" "$H/health" | grep -q "^200$"; then
+        LIVE+=("\"$H\"")
+    fi
+done
+if [ ${#LIVE[@]} -gt 0 ]; then
+    printf '[%s]' "$(IFS=,; echo "${LIVE[*]}")" > "$WORK/live-helpers.json"
+    echo "[bench] using ${#LIVE[@]} reachable Fly helper(s) for planner-fly trials"
+else
+    echo '[]' > "$WORK/live-helpers.json"
+    echo "[bench] no Fly helpers reachable"
+fi
+
 SLIPSTREAM_HELPERS="$WORK/live-helpers.json" PORT=9202 \
   "$VENV_BIN/slipstream-coordinator" >"$WORK/coord.log" 2>&1 &
 COORD_PID=$!
@@ -159,11 +176,17 @@ done
 SLIPSTREAM_COORDINATOR=http://127.0.0.1:9202 \
   run_trial planner-fly-plus-peer --mode auto --planner --peer http://127.0.0.1:9201
 
+# Honest "what do the helpers actually deliver?" trial. Forces --mode
+# helpers so the planner's slow-relay filter can't drop them, AND forces
+# a 16m chunk size so we don't get one-chunk-per-helper stragglers.
+SLIPSTREAM_COORDINATOR=http://127.0.0.1:9202 \
+  run_trial forced-all-helpers --mode helpers --planner --chunk-size 16m
+
 echo
 echo "=== summary ==="
 echo "url:  $URL ($curl_size B, sha=$curl_sha)"
 echo "curl: ${curl_time}s"
-grep -E "^\[(direct-only|legacy-with-peer|planner-with-peer|planner-fly-plus-peer)\]" "$LOG" | grep "integrity" \
+grep -E "^\[(direct-only|legacy-with-peer|planner-with-peer|planner-fly-plus-peer|forced-all-helpers)\]" "$LOG" | grep "integrity" \
     | sed 's/^/  /'
 
 echo
@@ -203,7 +226,7 @@ try:
 except FileNotFoundError:
     log = ""
 for m in re.finditer(
-    r"\[(direct-only|legacy-with-peer|planner-with-peer|planner-fly-plus-peer|curl)\] (.*)",
+    r"\[(direct-only|legacy-with-peer|planner-with-peer|planner-fly-plus-peer|forced-all-helpers|curl)\] (.*)",
     log,
 ):
     name, rest = m.group(1), m.group(2)
