@@ -58,3 +58,68 @@ def test_dont_skip_when_direct_probe_failed() -> None:
         "auto", size=27 * MIB, direct_probe=_probe(0, ok=False)
     )
     assert not reason
+
+
+class TestPriorAwareSkip:
+    """Phase 2.4: a learned prior should unblock the skip heuristic when
+    probes undersell direct throughput (TCP slow-start on 256 KB probes)."""
+
+    def test_prior_unblocks_skip_when_probe_is_pessimistic(
+        self, tmp_path
+    ) -> None:
+        from slipstream.planner.priors import PriorsStore
+
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://x.example/f", "direct", mbps=80.0, rtt_ms=100.0)
+
+        # Probe is way below the floor, but prior 80 * 0.8 = 64 >= 50 floor.
+        reason = _auto_skip_helpers_reason(
+            "auto", size=27 * MIB,
+            direct_probe=_probe(5),
+            priors=priors,
+            destination_url="https://x.example/f",
+        )
+        assert reason
+        assert "prior" in reason
+
+    def test_prior_below_floor_doesnt_unblock(self, tmp_path) -> None:
+        from slipstream.planner.priors import PriorsStore
+
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://x.example/f", "direct", mbps=20.0, rtt_ms=100.0)
+
+        # Prior 20 * 0.8 = 16 < 50 floor; probe 5 < floor; stays below.
+        reason = _auto_skip_helpers_reason(
+            "auto", size=27 * MIB,
+            direct_probe=_probe(5),
+            priors=priors,
+            destination_url="https://x.example/f",
+        )
+        assert not reason
+
+    def test_no_destination_url_means_no_prior_lookup(self, tmp_path) -> None:
+        from slipstream.planner.priors import PriorsStore
+
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://x.example/f", "direct", mbps=200.0, rtt_ms=100.0)
+
+        reason = _auto_skip_helpers_reason(
+            "auto", size=27 * MIB, direct_probe=_probe(5),
+            priors=priors, destination_url=None,
+        )
+        assert not reason
+
+    def test_probe_wins_when_already_fast_enough(self, tmp_path) -> None:
+        """Probe >= floor already; prior shouldn't downgrade it."""
+        from slipstream.planner.priors import PriorsStore
+
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://x.example/f", "direct", mbps=10.0, rtt_ms=100.0)
+
+        reason = _auto_skip_helpers_reason(
+            "auto", size=27 * MIB,
+            direct_probe=_probe(80),
+            priors=priors,
+            destination_url="https://x.example/f",
+        )
+        assert reason  # still skips based on the 80 Mbps probe

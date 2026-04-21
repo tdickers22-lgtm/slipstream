@@ -194,9 +194,10 @@ except FileNotFoundError:
 PY
 
 # Extract a machine-readable summary so other tools can compare runs.
+# Dedupes by trial name so the summary block's echo doesn't double-count.
 python3 <<PY >"$WORK/summary.json"
-import json, re
-rows = []
+import json, re, sys
+seen = {}
 try:
     log = open("$LOG").read()
 except FileNotFoundError:
@@ -206,11 +207,16 @@ for m in re.finditer(
     log,
 ):
     name, rest = m.group(1), m.group(2)
+    if name in seen:
+        continue
     row = {"trial": name}
     for kv in re.findall(r"(\w+)=(\S+)", rest):
         row[kv[0]] = kv[1]
-    rows.append(row)
-json.dump({"url": "$URL", "curl_sha": "$curl_sha", "trials": rows}, indent=2, sort_keys=True, fp=__import__("sys").stdout)
+    seen[name] = row
+json.dump(
+    {"url": "$URL", "curl_sha": "$curl_sha", "trials": list(seen.values())},
+    indent=2, sort_keys=True, fp=sys.stdout,
+)
 PY
 
 echo

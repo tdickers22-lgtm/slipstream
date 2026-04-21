@@ -386,10 +386,16 @@ async def download(
         selected: list[HelperProbe] = []
         peer_probes: list[HelperProbe] = []
         registry = peer_registry if peer_registry is not None else PeerRegistry.from_defaults()
+        # Phase 2.4: share one priors store between the skip heuristic and the
+        # planner so the "is this helper worth probing?" check benefits from
+        # the same post-transfer history the planner uses.
+        priors = default_priors()
 
         if mode != "direct":
             helpers: list[str] = []
-            skip_reason = _auto_skip_helpers_reason(mode, source.size, direct_probe)
+            skip_reason = _auto_skip_helpers_reason(
+                mode, source.size, direct_probe, priors=priors, destination_url=source.final_url
+            )
             if skip_reason:
                 print(f"skipping helper discovery: {skip_reason}")
             else:
@@ -420,7 +426,6 @@ async def download(
                 )
 
         transfer_id = new_transfer_id()
-        priors: PriorsStore | None = None
         planning_result: PlanningResult | None = None
 
         get_emitter().emit(
@@ -437,7 +442,6 @@ async def download(
         )
 
         if use_planner:
-            priors = default_priors()
             intent = TransferIntent(
                 direction=Direction.DOWNLOAD,
                 source_url=source.final_url,
@@ -633,7 +637,11 @@ async def _run_transfer(
 
 
 def _auto_skip_helpers_reason(
-    mode: str, size: int, direct_probe: DirectProbe | None
+    mode: str,
+    size: int,
+    direct_probe: DirectProbe | None,
+    priors: PriorsStore | None = None,
+    destination_url: str | None = None,
 ) -> str:
     """Return a short reason to skip helper discovery, or "" to proceed.
 
@@ -641,14 +649,30 @@ def _auto_skip_helpers_reason(
     explicitly asked for ``helpers`` or ``hybrid`` - they are saying "I know
     what I want" - or when the direct path didn't measure well enough for
     us to have an opinion.
+
+    Phase 2.4: when a persistent prior exists for the direct lane at this
+    destination, use ``max(probe_mbps, prior_mbps * 0.8)`` as the signal.
+    A 256 KB probe on a fresh TCP connection chronically underestimates
+    real steady-state throughput; priors are post-transfer ground truth.
     """
     if mode != "auto":
         return ""
     if not direct_probe or not direct_probe.ok or direct_probe.probe_mbps <= 0:
         return ""
-    if size <= SKIP_HELPERS_FILE_SIZE_CEILING and direct_probe.probe_mbps >= SKIP_HELPERS_DIRECT_MBPS_FLOOR:
+
+    effective_mbps = direct_probe.probe_mbps
+    prior_note = ""
+    if priors is not None and destination_url:
+        prior = priors.get(destination_url, "direct")
+        if prior is not None and prior.trials >= 1 and prior.mbps > 0:
+            prior_mbps = prior.mbps * 0.8
+            if prior_mbps > effective_mbps:
+                effective_mbps = prior_mbps
+                prior_note = f" (via prior {prior.mbps:.0f} Mbps x 0.8)"
+
+    if size <= SKIP_HELPERS_FILE_SIZE_CEILING and effective_mbps >= SKIP_HELPERS_DIRECT_MBPS_FLOOR:
         return (
-            f"direct {direct_probe.probe_mbps:.0f} Mbps is already fast "
+            f"direct {effective_mbps:.0f} Mbps{prior_note} is already fast "
             f"and file is {size / 1e6:.0f} MB (< {SKIP_HELPERS_FILE_SIZE_CEILING // (1024 * 1024)} MB)"
         )
     return ""
