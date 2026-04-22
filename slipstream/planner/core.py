@@ -77,9 +77,25 @@ MEDIUM_BYTES = 256 * MIB
 # helpers (floor of max(3%_of_direct, 1 Mbps)).
 SLOW_RELAY_DROP_FACTOR = 0.03
 # Priors are post-transfer measurements (ground truth). If they are
-# substantially higher than a small TCP-slow-start-dominated probe, trust
-# them, discounted slightly for variance.
+# substantially higher than a small TCP-slow-start-dominated probe, they may
+# lift the current estimate, discounted slightly for variance. The lift is
+# bounded so an old prior from a materially different route cannot swamp a
+# fresh bad probe (the asymmetric local-origin demo exposed this failure).
 PRIOR_DISCOUNT = 0.8
+PRIOR_MAX_LIFT_FACTOR = 12.0
+# Small probes on high-RTT paths are lower bounds even after TTFB subtraction:
+# the connection often has not left slow-start. Use a capped ramp multiplier
+# as an empirical Bayesian correction. These values are intentionally bounded
+# and conservative enough that normal low-RTT probes are left unchanged.
+DIRECT_RAMP_RTT_FLOOR_MS = 150.0
+DIRECT_RAMP_MBPS_CEILING = 50.0
+DIRECT_RAMP_BASE_MS = 80.0
+DIRECT_RAMP_MAX_FACTOR = 8.0
+RELAY_RAMP_RTT_FLOOR_MS = 150.0
+RELAY_RAMP_MBPS_CEILING = 40.0
+RELAY_RAMP_BASE_MS = 20.0
+RELAY_RAMP_MAX_FACTOR = 12.0
+RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN = 4.0
 # Relays need a meaningful aggregate advantage before the planner gives up a
 # strong direct lane. Without this guard, weak relay pools can look attractive
 # on paper because the estimator cannot know the client's real downlink cap.
@@ -125,7 +141,7 @@ def direct_lane_from_probe(probe: DirectProbe | None) -> LaneCapability | None:
         kind=LaneKind.DIRECT,
         label=label,
         endpoint=None,
-        throughput_mbps=probe.probe_mbps or None,
+        throughput_mbps=_direct_effective_mbps(probe),
         rtt_ms=probe.first_byte_ms,
         trust_level="direct",
         tags=tags,
@@ -148,7 +164,7 @@ def helper_lane_from_probe(probe: HelperProbe) -> LaneCapability:
         kind=kind,
         label=label,
         endpoint=probe.url,
-        throughput_mbps=probe.probe_mbps or probe.origin_probe_mbps or None,
+        throughput_mbps=_helper_effective_mbps(probe),
         rtt_ms=rtt_ms,
         trust_level=trust_level,
         tags=tags,
@@ -198,6 +214,11 @@ def plan(
         cap = direct_lane_from_probe(p)
         if cap is not None:
             directs.append(cap)
+    if intent.mode == "direct" and not directs:
+        # The engine deliberately skips direct probing in direct mode to avoid
+        # paying pure setup overhead. The planner still needs a direct lane so
+        # --mode direct + planner remains executable.
+        directs.append(_unknown_direct_lane())
 
     helpers = [helper_lane_from_probe(p) for p in helper_probes if p.ok]
     peers = [peer_lane_from_probe(p) for p in (peer_probes or []) if p.ok]
@@ -299,11 +320,12 @@ def _apply_prior(
 ) -> LaneCapability | None:
     """Merge ``lane`` probe signals with persisted priors.
 
-    Phase 2.3: priors are post-transfer ground truth, so when a prior is
-    substantially higher than the current probe (usually because TCP
-    slow-start made the probe pessimistic), trust the prior (discounted
-    slightly for variance). For RTT, we keep the current probe if
-    available because latency changes faster than throughput.
+    Priors are post-transfer ground truth, but they are route-state history,
+    not facts about this transfer. We use them as a bounded upper correction:
+    they can lift a pessimistic current probe, but by at most
+    ``PRIOR_MAX_LIFT_FACTOR`` over the current measurement. This preserves the
+    useful "learn from real transfers" behavior while avoiding stale priors
+    dominating a fresh adverse-route probe.
     """
     if lane is None:
         return None
@@ -317,6 +339,8 @@ def _apply_prior(
 
     probe_mbps = lane.throughput_mbps or 0.0
     prior_mbps = (prior.mbps or 0.0) * PRIOR_DISCOUNT if prior.trials >= 1 else 0.0
+    if probe_mbps > 0 and prior_mbps > 0:
+        prior_mbps = min(prior_mbps, probe_mbps * PRIOR_MAX_LIFT_FACTOR)
     best_mbps = max(probe_mbps, prior_mbps)
 
     best_rtt = lane.rtt_ms
@@ -334,6 +358,76 @@ def _apply_prior(
         tags=lane.tags,
         local_bind=lane.local_bind,
     )
+
+
+def _unknown_direct_lane() -> LaneCapability:
+    return LaneCapability(
+        kind=LaneKind.DIRECT,
+        label="direct",
+        endpoint=None,
+        throughput_mbps=None,
+        rtt_ms=None,
+        trust_level="direct",
+        tags=("direct", "unprobed"),
+        local_bind=None,
+    )
+
+
+def _direct_effective_mbps(probe: DirectProbe) -> float | None:
+    return _slow_start_adjusted_mbps(
+        probe.probe_mbps,
+        probe.first_byte_ms,
+        rtt_floor_ms=DIRECT_RAMP_RTT_FLOOR_MS,
+        mbps_ceiling=DIRECT_RAMP_MBPS_CEILING,
+        base_ms=DIRECT_RAMP_BASE_MS,
+        max_factor=DIRECT_RAMP_MAX_FACTOR,
+    )
+
+
+def _helper_effective_mbps(probe: HelperProbe) -> float | None:
+    if probe.cache_hit:
+        return probe.probe_mbps or probe.origin_probe_mbps or None
+    relay_max_factor = (
+        RELAY_RAMP_MAX_FACTOR
+        if probe.origin_probe_mbps > 0 and probe.origin_rtt_ms is not None
+        else RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN
+    )
+    relay = _slow_start_adjusted_mbps(
+        probe.probe_mbps,
+        probe.fetch_rtt_ms,
+        rtt_floor_ms=RELAY_RAMP_RTT_FLOOR_MS,
+        mbps_ceiling=RELAY_RAMP_MBPS_CEILING,
+        base_ms=RELAY_RAMP_BASE_MS,
+        max_factor=relay_max_factor,
+    )
+    origin = _slow_start_adjusted_mbps(
+        probe.origin_probe_mbps,
+        probe.origin_rtt_ms,
+        rtt_floor_ms=RELAY_RAMP_RTT_FLOOR_MS,
+        mbps_ceiling=RELAY_RAMP_MBPS_CEILING,
+        base_ms=RELAY_RAMP_BASE_MS,
+        max_factor=RELAY_RAMP_MAX_FACTOR,
+    )
+    if relay is not None and origin is not None:
+        return max(probe.probe_mbps or 0.0, min(relay, origin))
+    return relay or origin or None
+
+
+def _slow_start_adjusted_mbps(
+    mbps: float,
+    rtt_ms: float | None,
+    *,
+    rtt_floor_ms: float,
+    mbps_ceiling: float,
+    base_ms: float,
+    max_factor: float,
+) -> float | None:
+    if mbps <= 0:
+        return None
+    if rtt_ms is None or rtt_ms < rtt_floor_ms or mbps >= mbps_ceiling:
+        return mbps
+    factor = min(max_factor, 1.0 + (rtt_ms / base_ms))
+    return mbps * factor
 
 
 def _filter_slow_relays(

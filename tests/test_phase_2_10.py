@@ -83,3 +83,44 @@ def test_no_swap_when_no_helpers_available(tmp_path: Path) -> None:
     result = planner_plan(_intent(100 * MIB), direct, [], priors=priors)
     kinds = [lane.kind for lane in result.chosen.plan.lanes]
     assert kinds == [LaneKind.DIRECT]
+
+
+def test_large_long_haul_download_gives_helpers_full_weight(tmp_path: Path) -> None:
+    """For large transfers, tiny high-RTT helper probes should not hide
+    steady-state helper capacity. Setup/probe overhead is amortized over the
+    long body, so the planner should choose the relay pool when the corrected
+    lane model says helpers beat direct."""
+    priors = PriorsStore(path=tmp_path / "priors.json")
+    direct = DirectProbe(ok=True, probe_mbps=5.0, first_byte_ms=640.0, score=5.0)
+    helpers = [
+        HelperProbe(
+            url="https://yyz.example",
+            ok=True,
+            probe_mbps=3.6,
+            fetch_rtt_ms=470.0,
+            origin_probe_mbps=2.1,
+            origin_rtt_ms=435.0,
+        ),
+        HelperProbe(
+            url="https://nrt.example",
+            ok=True,
+            probe_mbps=2.5,
+            fetch_rtt_ms=410.0,
+            origin_probe_mbps=54.0,
+            origin_rtt_ms=20.0,
+        ),
+        HelperProbe(
+            url="https://syd.example",
+            ok=True,
+            probe_mbps=1.9,
+            fetch_rtt_ms=1400.0,
+            origin_probe_mbps=2.9,
+            origin_rtt_ms=315.0,
+        ),
+    ]
+
+    result = planner_plan(_intent(2 * 1024 * MIB), direct, helpers, priors=priors)
+    kinds = [lane.kind for lane in result.chosen.plan.lanes]
+
+    assert LaneKind.DIRECT not in kinds
+    assert kinds.count(LaneKind.REMOTE_HELPER) >= 2

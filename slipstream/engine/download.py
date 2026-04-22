@@ -47,7 +47,7 @@ from ..planner import (
     TransferIntent,
     explain_planning_result,
 )
-from ..planner.core import plan as planner_plan
+from ..planner.core import PRIOR_DISCOUNT, PRIOR_MAX_LIFT_FACTOR, plan as planner_plan
 from ..planner.models import Direction
 from ..probes.direct import probe_direct
 from ..probes.helpers import select_helpers
@@ -1056,10 +1056,9 @@ def _auto_skip_helpers_reason(
     what I want" - or when the direct path didn't measure well enough for
     us to have an opinion.
 
-    Phase 2.4: when a persistent prior exists for the direct lane at this
-    destination, use ``max(probe_mbps, prior_mbps * 0.8)`` as the signal.
-    A 256 KB probe on a fresh TCP connection chronically underestimates
-    real steady-state throughput; priors are post-transfer ground truth.
+    Phase 2.4/2.11: a prior can lift a pessimistic direct probe, but the lift
+    is bounded against the current probe so stale route history does not
+    suppress helper discovery after the path materially changes.
     """
     if mode != "auto":
         return ""
@@ -1071,10 +1070,11 @@ def _auto_skip_helpers_reason(
     if priors is not None and destination_url:
         prior = priors.get(destination_url, "direct")
         if prior is not None and prior.trials >= 1 and prior.mbps > 0:
-            prior_mbps = prior.mbps * 0.8
+            prior_mbps = prior.mbps * PRIOR_DISCOUNT
+            prior_mbps = min(prior_mbps, direct_probe.probe_mbps * PRIOR_MAX_LIFT_FACTOR)
             if prior_mbps > effective_mbps:
                 effective_mbps = prior_mbps
-                prior_note = f" (via prior {prior.mbps:.0f} Mbps x 0.8)"
+                prior_note = f" (via bounded prior {prior.mbps:.0f} Mbps)"
 
     if size <= SKIP_HELPERS_FILE_SIZE_CEILING and effective_mbps >= SKIP_HELPERS_DIRECT_MBPS_FLOOR:
         return (

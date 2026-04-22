@@ -9,6 +9,8 @@ from slipstream.models import DirectProbe, HelperProbe
 from slipstream.planner.core import (
     _apply_prior,
     _filter_slow_relays,
+    direct_lane_from_probe,
+    helper_lane_from_probe,
     plan as planner_plan,
 )
 from slipstream.planner.models import (
@@ -76,6 +78,38 @@ class TestApplyPrior:
         merged = _apply_prior(lane, "https://example.com/file.bin", priors)
         assert merged is not None
         assert merged.throughput_mbps == 5.0
+
+    def test_extreme_prior_is_bounded_by_current_probe(self, tmp_path: Path) -> None:
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update("https://example.com/file.bin", "direct", mbps=2_000.0, rtt_ms=20.0)
+        lane = _cap(LaneKind.DIRECT, mbps=10.0, rtt_ms=200.0)
+        merged = _apply_prior(lane, "https://example.com/file.bin", priors)
+        assert merged is not None
+        assert merged.throughput_mbps == 120.0
+
+
+class TestProbeRamp:
+    def test_high_rtt_low_direct_probe_is_lifted_as_lower_bound(self) -> None:
+        cap = direct_lane_from_probe(_direct(mbps=5.0, rtt_ms=560.0))
+        assert cap is not None
+        assert 39.0 < (cap.throughput_mbps or 0.0) < 41.0
+
+    def test_low_rtt_direct_probe_is_not_inflated(self) -> None:
+        cap = direct_lane_from_probe(_direct(mbps=80.0, rtt_ms=40.0))
+        assert cap is not None
+        assert cap.throughput_mbps == 80.0
+
+    def test_helper_uses_bottleneck_of_ramped_relay_and_origin_probes(self) -> None:
+        probe = HelperProbe(
+            url="https://h.example",
+            ok=True,
+            probe_mbps=2.9,
+            fetch_rtt_ms=234.0,
+            origin_probe_mbps=66.4,
+            origin_rtt_ms=18.0,
+        )
+        cap = helper_lane_from_probe(probe)
+        assert 34.0 < (cap.throughput_mbps or 0.0) < 36.0
 
 
 class TestFilterSlowRelays:
@@ -162,6 +196,16 @@ class TestIntegration:
         )
         kinds = {lane.kind for lane in result.chosen.plan.lanes}
         assert LaneKind.REMOTE_HELPER in kinds
+
+    def test_direct_mode_without_probe_still_has_direct_lane(self, tmp_path: Path) -> None:
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        result = planner_plan(
+            intent=_intent(27 * MIB, mode="direct"),
+            direct_probe=None,
+            helper_probes=[],
+            priors=priors,
+        )
+        assert [lane.kind for lane in result.chosen.plan.lanes] == [LaneKind.DIRECT]
 
     def test_large_download_uses_www_normalized_fast_direct_prior(
         self, tmp_path: Path

@@ -21,7 +21,17 @@ async def resolve_source(client: httpx.AsyncClient, url: str) -> SourceInfo:
         head = await client.head(url, headers={"Accept-Encoding": "identity"})
         head.raise_for_status()
     except httpx.HTTPError as e:
-        raise DownloadError(f"HEAD failed for {url}: {e}") from e
+        try:
+            final_url, size, supports_ranges = await _range_source_probe(client, url, 0, False)
+        except DownloadError:
+            raise DownloadError(f"HEAD failed for {url}: {e}") from e
+        if size <= 0:
+            raise DownloadError("source did not return a usable size")
+        return SourceInfo(
+            final_url=final_url,
+            size=size,
+            supports_ranges=supports_ranges,
+        )
 
     final_url = str(head.url)
     size = int(head.headers.get("content-length") or 0)
@@ -31,7 +41,9 @@ async def resolve_source(client: httpx.AsyncClient, url: str) -> SourceInfo:
     cache_control = head.headers.get("cache-control")
 
     if size <= 0 or not supports_ranges:
-        size, supports_ranges = await _range_probe(client, final_url, size, supports_ranges)
+        _, size, supports_ranges = await _range_source_probe(
+            client, final_url, size, supports_ranges
+        )
 
     if size <= 0:
         raise DownloadError("source did not return a usable size")
@@ -53,14 +65,15 @@ async def resolve_source(client: httpx.AsyncClient, url: str) -> SourceInfo:
     )
 
 
-async def _range_probe(
+async def _range_source_probe(
     client: httpx.AsyncClient, url: str, known_size: int, known_ranges: bool
-) -> tuple[int, bool]:
+) -> tuple[str, int, bool]:
     """Use a 1-byte Range GET to confirm range support and/or discover size."""
     try:
         async with client.stream(
             "GET", url, headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"}
         ) as probe:
+            final_url = str(probe.url)
             if probe.status_code == 206:
                 ranges = True
                 size = known_size
@@ -69,9 +82,9 @@ async def _range_probe(
                     total = cr.rsplit("/", 1)[-1].strip()
                     if total.isdigit():
                         size = int(total)
-                return size, ranges
+                return final_url, size, ranges
             if probe.status_code == 200 and known_size <= 0:
-                return int(probe.headers.get("content-length") or 0), known_ranges
-            return known_size, known_ranges
+                return final_url, int(probe.headers.get("content-length") or 0), known_ranges
+            return final_url, known_size, known_ranges
     except httpx.HTTPError as e:
         raise DownloadError(f"range-probe GET failed: {e}") from e
