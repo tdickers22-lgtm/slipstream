@@ -83,6 +83,33 @@ slipstream upload sample.txt http://localhost:8770/sample.txt --mode direct
 
 This local test won't be faster than `curl` — you need helpers *near the source* for the win. See [Deployment](#deployment).
 
+## Local validation
+
+Use the local harness when changing planner, helper, coordinator, or manifest behavior. It starts a stdlib Range origin, one helper, and one coordinator, then writes a machine-readable summary under `.slipstream-local-runs/`.
+
+```bash
+# Fast smoke test; auto usually goes direct for a tiny local file.
+./scripts/run_local_stack_test.sh
+
+# Force relay coverage through the helper.
+./scripts/run_local_stack_test.sh helpers
+
+# Larger fixtures for planner and relay stress.
+./scripts/run_local_stack_test.sh auto-large
+./scripts/run_local_stack_test.sh helpers-large
+
+# Print the latest summary.json result.
+python3 scripts/check_last_local_run.py
+```
+
+To prove the relay can beat direct without a real distant origin, run:
+
+```bash
+./scripts/demo_relay_beats_direct.sh
+```
+
+That demo throttles only client-to-origin Range GETs via `ORIGIN_SLOW_PATH_BPS`; the helper opts into `X-Slipstream-Helper: 1` with `SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT=1`, so the same local origin can model a helper with a better upstream path. Keep this marker off for normal public-origin transfers unless you operate the origin and want that distinction.
+
 ## Deployment
 
 Slipstream deploys on whatever infrastructure you have. The three common shapes, in order of cost:
@@ -185,6 +212,7 @@ Goal: another laptop or desktop on your LAN runs `slipstream-helper`; your downl
 | `SLIPSTREAM_BIND_ADDRESSES` | Comma-separated local IPs — one **parallel direct lane** per address (multi‑WAN / multi‑NIC). When set, unbound direct probes are skipped for that run. |
 | `SLIPSTREAM_WHOLEFILE_GZIP` | `auto` / `on` / `off` — selective gzip for **whole-file** direct downloads only (sources without byte ranges). |
 | `SLIPSTREAM_COMPRESS_THRESHOLD` | `0.0`–`1.0` compressibility bar for `auto` whole-file gzip (default `0.12`). |
+| `SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT` | `1`: helper adds `X-Slipstream-Helper: 1` on upstream Range GETs for private origins or the asymmetric local demo. |
 
 ### Finder / Explorer / desktop shortcuts
 

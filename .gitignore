@@ -27,3 +27,5 @@ bench/runs/
 
 # local stack test artifacts (scripts/run_local_stack_test.sh)
 .slipstream-local-runs/
+.agent-run*/
+local-test-*/

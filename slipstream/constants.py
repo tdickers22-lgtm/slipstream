@@ -52,6 +52,12 @@ def planner_enabled_from_env() -> bool:
         return True
     return v not in {"0", "false", "no", "off"}
 
+
+def helper_upstream_hint_enabled_from_env() -> bool:
+    """Opt-in helper Range-GET marker for private origins and lab harnesses."""
+    v = os.environ.get("SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT", "").strip().lower()
+    return v in {"1", "true", "yes", "on"}
+
 # Phase 2.1/2.4: when the direct path is already comfortably fast and the
 # file is not huge, probing remote helpers costs more than any plausible
 # parallelism gain. The floor was originally 50 Mbps, but with the Phase 2.4
@@ -62,6 +68,12 @@ def planner_enabled_from_env() -> bool:
 # probe pays for itself if helpers parallelize at all).
 SKIP_HELPERS_FILE_SIZE_CEILING = 100 * MIB
 SKIP_HELPERS_DIRECT_MBPS_FLOOR = 30.0
+
+# Helpers can add this opt-in header on upstream Range GETs so private origins
+# or lab harnesses can distinguish helper-originated fetches from end-user
+# direct fetches without changing public URL shape.
+HELPER_UPSTREAM_HINT_HEADER = "X-Slipstream-Helper"
+HELPER_UPSTREAM_HINT_VALUE = "1"
 # Below this chunk floor we refuse to split further even to enable more
 # parallelism; otherwise TLS setup overhead swamps the transfer.
 MIN_PARALLEL_CHUNK = 1 * MIB

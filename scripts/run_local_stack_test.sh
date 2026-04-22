@@ -6,6 +6,9 @@
 #   ./scripts/run_local_stack_test.sh auto-large # 120 MiB zeros, --mode auto (planner may use helpers)
 #   ./scripts/run_local_stack_test.sh helpers-large # 200 MiB zeros, --mode helpers (stress relay)
 #
+# Honest "relay wins" demo (asymmetric origin — see script header):
+#   ./scripts/demo_relay_beats_direct.sh
+#
 # Artifacts:  $REPO/.slipstream-local-runs/run-<timestamp>/
 # Latest link: $REPO/.slipstream-local-runs/latest  ->  same directory
 # Summary:     .../summary.json  (for "check" without screenshots)
@@ -27,6 +30,20 @@ test -f "$REPO/scripts/local_origin_range.py" || {
 command -v slipstream >/dev/null || {
   echo "slipstream not on PATH (try: pip install -e .)"
   exit 1
+}
+
+wait_for_http() {
+  local label="$1"
+  local url="$2"
+  shift 2
+  for ((i = 1; i <= 120; i++)); do
+    if curl -sf "$@" "$url" >/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  echo "timed out waiting for $label at $url" >&2
+  return 1
 }
 
 RUN_ROOT="$REPO/.slipstream-local-runs"
@@ -74,14 +91,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for ((i = 1; i <= 120; i++)); do
-  curl -sf "http://127.0.0.1:19998/f.bin" -o /dev/null && break
-  sleep 0.1
-done
-for ((i = 1; i <= 120; i++)); do
-  curl -sf "http://127.0.0.1:18080/health" >/dev/null && break
-  sleep 0.1
-done
+wait_for_http "origin" "http://127.0.0.1:19998/f.bin" -I
+wait_for_http "helper" "http://127.0.0.1:18081/health"
+wait_for_http "coordinator" "http://127.0.0.1:18080/health"
 
 URL="http://127.0.0.1:19998/f.bin"
 set +e
@@ -105,11 +117,17 @@ src = run / "source.bin"
 dst = run / "download.bin"
 log = (run / "slipstream.log").read_text(errors="replace") if (run / "slipstream.log").exists() else ""
 
+def sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
 ok = dst.exists() and src.exists() and dst.stat().st_size == src.stat().st_size
 sha_ok = False
 if ok:
-    a, b = src.read_bytes(), dst.read_bytes()
-    sha_ok = hashlib.sha256(a).hexdigest() == hashlib.sha256(b).hexdigest()
+    sha_ok = sha256(src) == sha256(dst)
 
 # Helper lane lines look like: lane 127.0.0.1:18081: N chunk(s)
 helper_mentions = bool(re.search(r"lane\s+[^\n]*18081", log))

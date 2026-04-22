@@ -22,6 +22,11 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .constants import (
+    HELPER_UPSTREAM_HINT_HEADER,
+    HELPER_UPSTREAM_HINT_VALUE,
+    helper_upstream_hint_enabled_from_env,
+)
 from .peers.discovery import serve_peer_advertisements
 from .peers.mdns import register_peer_service
 
@@ -40,6 +45,16 @@ ALLOW_PRIVATE_TARGETS = os.environ.get("SLIPSTREAM_ALLOW_PRIVATE_TARGETS", "").l
 # upstream connection; without it, a dead upstream can hold a helper slot open
 # forever. write/pool bounds are for ops hygiene, not correctness.
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=60.0, pool=10.0)
+
+
+def _upstream_hint_headers() -> dict[str, str]:
+    """Optional Range-GET hint for private origins / demos (see constants).
+
+    Set ``SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT=1`` to send the marker.
+    """
+    if helper_upstream_hint_enabled_from_env():
+        return {HELPER_UPSTREAM_HINT_HEADER: HELPER_UPSTREAM_HINT_VALUE}
+    return {}
 
 METADATA_ADDRESSES = {
     "169.254.169.254",  # AWS, GCP, Azure, DigitalOcean, Hetzner, Oracle, ...
@@ -467,6 +482,7 @@ async def probe(
     req_headers = {
         "Range": f"bytes=0-{bytes - 1}",
         "Accept-Encoding": "identity",
+        **_upstream_hint_headers(),
     }
 
     client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
@@ -775,6 +791,7 @@ async def fetch(
     req_headers = {
         "Range": f"bytes={start}-{end}",
         "Accept-Encoding": "identity",
+        **_upstream_hint_headers(),
     }
 
     client = httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT, follow_redirects=False)
