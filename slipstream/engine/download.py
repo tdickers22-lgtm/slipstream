@@ -44,6 +44,7 @@ from ..planner import (
     PlanningResult,
     PriorsStore,
     TransferIntent,
+    explain_planning_result,
 )
 from ..planner.core import plan as planner_plan
 from ..planner.models import Direction
@@ -694,6 +695,7 @@ async def _download_ranged(
             f"transfer + finalize (excludes setup probes already paid) "
             f"- plan: {planning_result.chosen.plan.rationale}"
         )
+        print(f"planner explanation: {explain_planning_result(planning_result)}")
     else:
         relays = [*selected, *peer_probes]
         lanes, lane_reason = choose_lanes(

@@ -211,7 +211,7 @@ def _energy_seconds(lanes: tuple[LaneCapability, ...], cfg: ObjectiveConfig) -> 
     relay_count = sum(
         1
         for lane in lanes
-        if lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER)
+        if lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER, LaneKind.CACHE)
     )
     extra = max(0, relay_count - 1)
     return cfg.energy_penalty_s * extra

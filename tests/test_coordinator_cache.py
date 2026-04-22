@@ -79,3 +79,41 @@ def test_helpers_endpoint_policy_filters(tmp_path, monkeypatch) -> None:
         resp = client.get("/helpers", params={"trusted_only": True, "max_price_tier": 1})
         assert resp.status_code == 200
         assert resp.json()["helpers"] == ["https://trusted.example"]
+
+
+def test_helper_report_endpoint_persists_control_plane_metadata(tmp_path, monkeypatch) -> None:
+    helpers = tmp_path / "helpers.json"
+    metadata = tmp_path / "metadata.json"
+    helpers.write_text(json.dumps(["https://h1.example", "https://h2.example"]))
+    monkeypatch.setenv("SLIPSTREAM_HELPER_METADATA", str(metadata))
+    monkeypatch.setenv("SLIPSTREAM_COORDINATOR_TOKEN", "secret")
+
+    with mock.patch.object(coord_module, "HELPERS_FILE", helpers):
+        coord_module._invalidate_helpers_cache()
+        coord_module._METADATA_CACHE = ("", {})
+        client = TestClient(coord_module.app)
+        denied = client.post(
+            "/helpers/reports",
+            json={"url": "https://h1.example", "region": "iad"},
+        )
+        assert denied.status_code == 401
+
+        resp = client.post(
+            "/helpers/reports",
+            headers={"Authorization": "Bearer secret"},
+            json={
+                "url": "https://h1.example",
+                "region": "iad",
+                "provider": "hetzner",
+                "asn": "AS64500",
+                "trusted": True,
+                "load": 0.1,
+                "mbps": 250.0,
+            },
+        )
+        assert resp.status_code == 200
+
+        recs = client.get("/helpers/recommendations").json()["recommendations"]
+        assert recs[0]["url"] == "https://h1.example"
+        assert recs[0]["metadata"]["provider"] == "hetzner"
+        assert recs[0]["metadata"]["trusted"] is True

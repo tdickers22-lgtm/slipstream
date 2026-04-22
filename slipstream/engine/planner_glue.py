@@ -65,7 +65,7 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                     local_bind=cap.local_bind,
                 )
             )
-        elif cap.kind == LaneKind.REMOTE_HELPER:
+        elif cap.kind in (LaneKind.REMOTE_HELPER, LaneKind.CACHE):
             lanes.append(
                 Lane(
                     kind="helper",

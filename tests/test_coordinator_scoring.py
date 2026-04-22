@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from slipstream.coordinator_scoring import rank_helpers, record_helper_outcome
+from slipstream.coordinator_scoring import (
+    rank_helpers,
+    record_helper_outcome,
+    record_helper_report,
+)
 
 
 def test_rank_helpers_orders_by_metadata_score() -> None:
@@ -77,3 +81,16 @@ def test_rank_helpers_applies_policy_filters_and_asn_hint() -> None:
     )
     assert [r.url for r in ranked] == ["https://trusted.example"]
     assert "asn_hint" in ranked[0].reason
+
+
+def test_helper_reports_affect_control_plane_ranking() -> None:
+    urls = ["https://busy.example", "https://idle.example", "https://down.example"]
+    meta: dict[str, dict] = {}
+    record_helper_report(meta, "https://busy.example", healthy=True, load=0.95, mbps=400)
+    record_helper_report(meta, "https://idle.example", healthy=True, load=0.05, mbps=400)
+    record_helper_report(meta, "https://down.example", healthy=False, load=0.0, mbps=1000)
+
+    ranked = rank_helpers(urls, metadata=meta)
+
+    assert [r.url for r in ranked] == ["https://idle.example", "https://busy.example"]
+    assert "load=" in ranked[0].reason

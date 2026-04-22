@@ -42,6 +42,9 @@ async def probe_helper(
         )
 
     expected = min(size, probe_bytes)
+    cache_hit, cache_sha256, cache_content_identity = await _cache_probe(
+        client, helper, source_url, expected, auth
+    )
     origin_probe_mbps, origin_rtt_ms, region = await _origin_probe(
         client, helper, source_url, expected, auth, region
     )
@@ -103,6 +106,10 @@ async def probe_helper(
         probe_mbps=probe_mbps,
         score=helper_score(probe_mbps, scored_rtt_ms, size),
         region=region,
+        cache_hit=cache_hit,
+        cache_bytes=expected if cache_hit else 0,
+        cache_sha256=cache_sha256,
+        cache_content_identity=cache_content_identity,
     )
 
 
@@ -153,6 +160,38 @@ async def _origin_probe(
         )
     except (httpx.HTTPError, ValueError):
         return 0.0, None, region
+
+
+async def _cache_probe(
+    client: httpx.AsyncClient,
+    helper: str,
+    source_url: str,
+    expected: int,
+    auth: dict[str, str],
+) -> tuple[bool, str | None, str | None]:
+    """Ask whether the helper already has the first probe range cached."""
+    if expected <= 0:
+        return False, None, None
+    try:
+        r = await client.get(
+            f"{helper.rstrip('/')}/cache",
+            params={"url": source_url, "start": 0, "end": expected - 1},
+            headers=auth,
+            timeout=10.0,
+        )
+        if r.status_code in (404, 405):
+            return False, None, None
+        r.raise_for_status()
+        data = r.json()
+    except (httpx.HTTPError, ValueError):
+        return False, None, None
+    if not bool(data.get("hit")):
+        return False, None, None
+    return (
+        True,
+        str(data.get("sha256") or "") or None,
+        str(data.get("content_identity") or "") or None,
+    )
 
 
 async def select_helpers(
@@ -215,4 +254,6 @@ def _print_selected(probes: list[HelperProbe]) -> None:
             parts.append(f"{probe.origin_rtt_ms:.0f} ms origin TTFB")
         elif probe.health_rtt_ms is not None:
             parts.append(f"{probe.health_rtt_ms:.0f} ms health RTT")
+        if probe.cache_hit:
+            parts.append("cache hit for probe range")
         print(f"  - {'; '.join(parts)}")

@@ -17,6 +17,8 @@ v2 replaces the v1 heuristic lane picker with a full completion-time planner and
 - **Persistent priors.** `~/.slipstream/priors.json` EMAs post-transfer throughput per `(destination host, lane)` so the planner stops from zero less often. Cache-hit bytes are excluded from prior updates so peer caches don't inflate their apparent throughput.
 - **Live replanner.** While a transfer runs, watches per-lane chunk throughput and retires lanes whose real rate is far below the fastest lane. Prevents stragglers on small/noisy helpers.
 - **Structured telemetry.** `--telemetry-file` (or `SLIPSTREAM_TELEMETRY_FILE`) writes JSONL events: `transfer.started`, `plan.selected` (with the top alternatives and expected times), `plan.replanned`, `transfer.completed`. Replayable for offline analysis.
+- **Coordinator control-plane priors.** The coordinator can rank helpers by metadata, ASN/region hints, route outcomes, helper health reports, load, trust, and price policy. The local planner still makes the final decision after probing.
+- **Cache-aware helper lanes.** Helper probes ask `/cache` for the first probe range, label cache-hot helpers as cache-assisted lanes, and keep cache-hit bytes out of future origin-throughput priors.
 - **Malleable infrastructure.** Every combination of `{coordinator absent, helpers.json empty, dead helper entries, 0 peers, N peers}` works. Missing pieces degrade gracefully instead of failing.
 
 See `bench/phase2_real.sh` for a reproducible harness that exercises all four lane configurations end-to-end.
@@ -54,7 +56,7 @@ See `bench/phase2_real.sh` for a reproducible harness that exercises all four la
 - **Local daemon** exposes `POST /downloads` and `POST /uploads` on `127.0.0.1:8765` so integrations can hand normal transfers to Slipstream while it is running.
 - **Helper** is a streaming proxy with an optional chunk cache: `/probe` times a small ranged fetch from the source, `/fetch?url=&start=&end=` serves a cached public chunk or issues `Range: bytes=start-end`, `/upload-probe` measures client-to-helper upload capacity, `/upload` relays chunked upload PUTs, and `/cache` reports cache hits.
 - **Receiver** accepts whole-file PUTs and Slipstream chunked PUTs, validates chunk hashes, assembles byte ranges, and finalizes the file once all ranges arrive.
-- **Coordinator** returns the list of helpers. Today this is a static `helpers.json`; the client does all scoring. ASN-scored, RTT-aware coordinator selection (Phase 3) is future work.
+- **Coordinator** returns ranked helper recommendations from `helpers.json` plus optional metadata, route outcomes, helper reports, ASN/region hints, trust filters, and price policy. The client still probes and owns the final lane choice.
 - **Planner (v2)** runs client-side. Given probe results + persisted priors, enumerates candidate plans, scores each for expected completion time, picks the minimum, and emits telemetry. Excludes loopback peers from hybrid plans and drops relays whose measured throughput is dramatically below direct.
 
 Helpers fetch source URLs and relay upload bytes themselves, so they can see requested public download bytes and any upload bytes routed through them. Use helpers you operate or trust.
@@ -213,6 +215,7 @@ Goal: another laptop or desktop on your LAN runs `slipstream-helper`; your downl
 | `SLIPSTREAM_WHOLEFILE_GZIP` | `auto` / `on` / `off` — selective gzip for **whole-file** direct downloads only (sources without byte ranges). |
 | `SLIPSTREAM_COMPRESS_THRESHOLD` | `0.0`–`1.0` compressibility bar for `auto` whole-file gzip (default `0.12`). |
 | `SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT` | `1`: helper adds `X-Slipstream-Helper: 1` on upstream Range GETs for private origins or the asymmetric local demo. |
+| `SLIPSTREAM_COORDINATOR_TOKEN` | Optional bearer token for coordinator `POST /helpers/reports` helper-health metadata ingestion. |
 
 ### Finder / Explorer / desktop shortcuts
 
@@ -481,7 +484,7 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 
 - **Probes are TCP-slow-start-dominated on high-RTT links.** A 256 KB probe on a ~500 ms-RTT connection measures mostly the slow-start ramp, not steady state. v2 subtracts TTFB from probe Mbps and merges with post-transfer priors, but the *first* transfer to a new destination still lacks good data. The planner compensates by falling back to direct when signals are weak.
 - **Loopback peers don't add bandwidth, only cache.** A peer at `127.0.0.1` shares your device's uplink with the direct lane, so they compete. v2 detects loopback endpoints and excludes them from hybrid plans — they remain useful for serving cached chunks on repeat transfers. For actual parallelism on a LAN, the peer needs to be on a different device.
-- **Coordinator intelligence is still local-file based.** It can ingest helper outcomes and re-rank using route history, but it is not yet an ASN-aware managed fleet control plane.
+- **Coordinator intelligence is file-backed.** It now ingests helper outcomes and helper health reports, applies ASN/region/trust/load/price policy, and returns ranked recommendations, but it is still a lightweight self-hosted control plane rather than a managed global service.
 - **Browser hook is an unpacked extension.** Packaging/signing and Firefox/Safari variants are still future work.
 - **Non-range servers fall back to direct-only.** Helpers require byte ranges because chunk writes must be offset-safe.
 - **Optimized uploads require receiver support.** Generic one-shot upload URLs use direct single `PUT`; chunked upload requires a receiver that accepts `Content-Range`, such as the included `slipstream-receiver`.
@@ -514,7 +517,7 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 - [x] **v2**: multi-WAN parallel direct lanes (`SLIPSTREAM_BIND_ADDRESSES`)
 - [x] **v2**: selective whole-file gzip heuristic (`SLIPSTREAM_WHOLEFILE_GZIP`, range downloads unchanged)
 - [x] **v2**: mDNS (`_slipstream._tcp`) + UDP discovery merge; helper registration when `SLIPSTREAM_PEER_ADVERTISE=1`
-- [ ] ASN-aware managed helper recommendations from the coordinator
+- [x] **v2**: ASN/region/trust/load-aware helper recommendations from coordinator metadata, helper reports, and route history
 - [x] **v2**: menubar “Discover Wi‑Fi helpers…”; `slipstream shell install` for Finder/Explorer-style shortcuts (pause/resume UI still basic)
 - [ ] Signed end-to-end release manifests
 - [ ] End-to-end encrypted helper relays (beyond TLS + `SLIPSTREAM_REQUIRE_HTTPS_HELPERS`)

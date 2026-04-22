@@ -18,6 +18,7 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from time import time
 from urllib.parse import urlparse
 
 log = logging.getLogger("slipstream.coordinator_scoring")
@@ -121,6 +122,46 @@ def record_helper_outcome(
     return metadata
 
 
+def record_helper_report(
+    metadata: dict[str, dict],
+    url: str,
+    *,
+    region: str | None = None,
+    provider: str | None = None,
+    asn: str | None = None,
+    trusted: bool | None = None,
+    price_tier: int | None = None,
+    healthy: bool | None = None,
+    load: float | None = None,
+    mbps: float | None = None,
+    rtt_ms: float | None = None,
+    max_concurrency: int | None = None,
+) -> dict[str, dict]:
+    """Update helper control-plane metadata from a helper/operator report."""
+    key = url.rstrip("/")
+    entry = {**_default_meta(), **metadata.get(key, {})}
+    for field, value in (("region", region), ("provider", provider), ("asn", asn)):
+        if value is not None and str(value).strip():
+            entry[field] = str(value).strip()
+    if trusted is not None:
+        entry["trusted"] = bool(trusted)
+    if price_tier is not None:
+        entry["price_tier"] = max(0, int(price_tier))
+    if healthy is not None:
+        entry["healthy"] = bool(healthy)
+    if load is not None:
+        entry["load"] = min(1.0, max(0.0, float(load)))
+    if max_concurrency is not None:
+        entry["max_concurrency"] = max(0, int(max_concurrency))
+    if mbps is not None and mbps > 0:
+        entry["mbps_ema"] = _ema(float(entry.get("mbps_ema", 0.0) or 0.0), mbps)
+    if rtt_ms is not None and rtt_ms >= 0:
+        entry["rtt_ms_ema"] = _ema(float(entry.get("rtt_ms_ema", 0.0) or 0.0), rtt_ms)
+    entry["reported_at"] = time()
+    metadata[key] = entry
+    return metadata
+
+
 def _reliability_factor(successes: int, failures: int) -> float:
     """Soft reliability boost/penalty from recorded outcomes."""
     s = max(0, int(successes))
@@ -171,6 +212,18 @@ def _throughput_factor(mbps: float | None) -> float:
     return min(1.35, 0.95 + math.log10(max(1.0, mbps)) * 0.08)
 
 
+def _load_factor(load: float | None) -> float:
+    if load is None:
+        return 1.0
+    try:
+        v = min(1.0, max(0.0, float(load)))
+    except (TypeError, ValueError):
+        return 1.0
+    # A saturated helper should still be available, but ranked behind lower-load
+    # helpers so clients spend probe budget on the fleet members most likely to help.
+    return 1.0 - 0.30 * v
+
+
 def rank_helpers(
     urls: list[str],
     *,
@@ -190,6 +243,8 @@ def rank_helpers(
         url = raw.rstrip("/")
         m = {**_default_meta(), **meta.get(url, {})}
         if m.get("blacklisted"):
+            continue
+        if m.get("healthy") is False:
             continue
         if trusted_only and not bool(m.get("trusted", False)):
             continue
@@ -220,6 +275,7 @@ def rank_helpers(
             locality = 1.03
 
         throughput = _throughput_factor(float(m.get("mbps_ema", 0.0) or 0.0))
+        load_factor = _load_factor(m.get("load"))
         dest_rel = 1.0
         dest_throughput = 1.0
         destinations = m.get("destinations")
@@ -239,6 +295,7 @@ def rank_helpers(
             * asn_bonus
             * locality
             * throughput
+            * load_factor
             * dest_rel
             * dest_throughput
         )
@@ -248,6 +305,8 @@ def rank_helpers(
         reasons: list[str] = [f"base={base:.2f}", f"reliability={rel:.2f}"]
         if throughput > 1.0:
             reasons.append(f"throughput={throughput:.2f}")
+        if load_factor != 1.0:
+            reasons.append(f"load={load_factor:.2f}")
         if dest_rel != 1.0:
             reasons.append(f"dest_reliability={dest_rel:.2f}")
         if dest_throughput > 1.0:

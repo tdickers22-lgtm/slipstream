@@ -24,6 +24,7 @@ from .coordinator_scoring import (
     load_metadata,
     metadata_write_path,
     rank_helpers,
+    record_helper_report,
     record_helper_outcome,
     save_metadata,
 )
@@ -59,6 +60,22 @@ class BillingEvent(BaseModel):
     bytes: int = 0
     resource_url: str | None = None
     url_sha256: str | None = None
+
+
+class HelperReport(BaseModel):
+    """Self/operator-reported helper metadata for coordinator priors."""
+
+    url: str
+    region: str | None = None
+    provider: str | None = None
+    asn: str | None = None
+    trusted: bool | None = None
+    price_tier: int | None = None
+    healthy: bool | None = True
+    load: float | None = None
+    mbps: float | None = None
+    rtt_ms: float | None = None
+    max_concurrency: int | None = None
 
 
 def _helpers_cache_key() -> str | None:
@@ -155,12 +172,28 @@ def ordered_helpers(
     return [r.url for r in ranked]
 
 
+def _require_report_auth(authorization: Optional[str]) -> None:
+    tok = os.environ.get("SLIPSTREAM_COORDINATOR_TOKEN", "").strip()
+    if tok and authorization != f"Bearer {tok}":
+        raise HTTPException(401, "unauthorized")
+
+
 @app.get("/health")
 async def health():
     try:
         n = len(load_helpers())
         meta = _cached_metadata()
-        return {"status": "ok", "helpers": n, "scoring": bool(meta)}
+        return {
+            "status": "ok",
+            "helpers": n,
+            "scoring": bool(meta),
+            "metadata_helpers": len(meta),
+            "control_plane": {
+                "ranked_recommendations": True,
+                "outcome_history": True,
+                "helper_reports": True,
+            },
+        }
     except HTTPException:
         return {"status": "degraded", "helpers": 0}
 
@@ -210,7 +243,27 @@ async def helpers_recommendations(
     return {
         "destination": destination,
         "recommendations": [
-            {"url": r.url, "score": r.score, "region": r.region, "reason": r.reason}
+            {
+                "url": r.url,
+                "score": r.score,
+                "region": r.region,
+                "reason": r.reason,
+                "metadata": {
+                    k: v
+                    for k, v in meta.get(r.url.rstrip("/"), {}).items()
+                    if k
+                    in {
+                        "provider",
+                        "asn",
+                        "trusted",
+                        "price_tier",
+                        "healthy",
+                        "load",
+                        "max_concurrency",
+                        "reported_at",
+                    }
+                },
+            }
             for r in ranked
         ],
     }
@@ -274,6 +327,35 @@ async def helper_outcome(outcome: HelperOutcome):
         "successes": entry.get("successes", 0),
         "failures": entry.get("failures", 0),
     }
+
+
+@app.post("/helpers/reports")
+async def helper_report(report: HelperReport, authorization: Optional[str] = Header(None)):
+    """Record helper/operator health and policy metadata for ranked recommendations."""
+    _require_report_auth(authorization)
+    url = report.url.rstrip("/")
+    if url not in {h.rstrip("/") for h in load_helpers()}:
+        raise HTTPException(400, "helper URL is not registered")
+    p = metadata_write_path()
+    metadata = load_metadata(p)
+    record_helper_report(
+        metadata,
+        url,
+        region=report.region,
+        provider=report.provider,
+        asn=report.asn,
+        trusted=report.trusted,
+        price_tier=report.price_tier,
+        healthy=report.healthy,
+        load=report.load,
+        mbps=report.mbps,
+        rtt_ms=report.rtt_ms,
+        max_concurrency=report.max_concurrency,
+    )
+    save_metadata(metadata, p)
+    global _METADATA_CACHE
+    _METADATA_CACHE = ("", {})
+    return {"ok": True, "path": str(p), "url": url}
 
 
 def run():

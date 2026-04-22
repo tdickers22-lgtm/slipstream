@@ -131,14 +131,23 @@ def direct_lane_from_probe(probe: DirectProbe | None) -> LaneCapability | None:
 
 def helper_lane_from_probe(probe: HelperProbe) -> LaneCapability:
     rtt_ms = probe.fetch_rtt_ms or probe.origin_rtt_ms or probe.health_rtt_ms
+    tags: tuple[str, ...] = (probe.region,) if probe.region else ()
+    kind = LaneKind.REMOTE_HELPER
+    trust_level = "helper"
+    label = helper_label(probe.url)
+    if probe.cache_hit:
+        kind = LaneKind.CACHE
+        trust_level = "helper-cache"
+        label = f"cache:{label}"
+        tags = (*tags, "cache-hit")
     return LaneCapability(
-        kind=LaneKind.REMOTE_HELPER,
-        label=helper_label(probe.url),
+        kind=kind,
+        label=label,
         endpoint=probe.url,
         throughput_mbps=probe.probe_mbps or probe.origin_probe_mbps or None,
         rtt_ms=rtt_ms,
-        trust_level="helper",
-        tags=(probe.region,) if probe.region else (),
+        trust_level=trust_level,
+        tags=tags,
     )
 
 
@@ -475,7 +484,7 @@ def _select(
             for e in estimates
             if not any(lane.kind == LaneKind.DIRECT for lane in e.plan.lanes)
             and any(
-                lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER)
+                lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER, LaneKind.CACHE)
                 for lane in e.plan.lanes
             )
         ),

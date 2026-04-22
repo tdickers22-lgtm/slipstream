@@ -49,6 +49,10 @@ class HelperProbe:
     score: float = 0.0
     error: str | None = None
     region: str | None = None
+    cache_hit: bool = False
+    cache_bytes: int = 0
+    cache_sha256: str | None = None
+    cache_content_identity: str | None = None
 
 
 @dataclass
