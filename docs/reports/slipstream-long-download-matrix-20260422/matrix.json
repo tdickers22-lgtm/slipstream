@@ -1,18 +1,18 @@
 {
   "calibration": {
-    "generated_at": "2026-04-22T19:45:17.591339+00:00",
+    "generated_at": "2026-04-22T19:56:50.977635+00:00",
     "kind_stats": {
       "direct": {
-        "log_cv": 0.221,
-        "median_actual_to_planned": 1.1419,
-        "samples": 3.0,
-        "shrunk_rate_factor": 1.0532
+        "log_cv": 0.1542,
+        "median_actual_to_planned": 1.1876,
+        "samples": 7.0,
+        "shrunk_rate_factor": 1.1094
       },
       "remote_helper": {
-        "log_cv": 0.2459,
-        "median_actual_to_planned": 1.1353,
-        "samples": 6.0,
-        "shrunk_rate_factor": 1.0738
+        "log_cv": 0.2358,
+        "median_actual_to_planned": 1.0036,
+        "samples": 9.0,
+        "shrunk_rate_factor": 1.0023
       }
     },
     "notes": [
@@ -21,19 +21,19 @@
       "lane_rate_cv uses log-ratio dispersion so uncertainty grows with real variance"
     ],
     "objective": {
-      "lane_rate_cv": 0.239,
+      "lane_rate_cv": 0.211,
       "parallelism_efficiency": 1.05,
       "rate_factors": {
-        "direct": 1.0532,
-        "remote_helper": 1.0738
+        "direct": 1.1094,
+        "remote_helper": 1.0023
       }
     },
-    "sample_count": 9,
-    "transfer_count": 5
+    "sample_count": 16,
+    "transfer_count": 10
   },
-  "generated_at": "2026-04-22T19:45:17.591664+00:00",
+  "generated_at": "2026-04-22T19:56:50.977781+00:00",
   "repo": "/Users/tobiasdicker/slipstream",
-  "run_count": 1,
+  "run_count": 2,
   "runs": [
     {
       "curl_sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
@@ -341,6 +341,282 @@
           "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
           "size": "1073741824B",
           "time": "99.79s",
+          "trial": "forced-all-helpers"
+        }
+      ],
+      "url": "https://ash-speed.hetzner.com/1GB.bin"
+    },
+    {
+      "curl_sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+      "run_dir": "/Users/tobiasdicker/slipstream/bench/runs/20260422-154635",
+      "transfers": [
+        {
+          "breakdown": {
+            "energy_s": 0.0,
+            "finalize_s": 0.1,
+            "risk_lambda": 0.0,
+            "start_s": 0.20100834693521077,
+            "steady_model": 0.0,
+            "steady_s": 121.41095036993667,
+            "variance_s2": 841.9990884392595
+          },
+          "lanes": [
+            {
+              "bytes_done": 1073741824,
+              "elapsed_s": 121.0816232500074,
+              "errors": 0,
+              "label": "direct",
+              "mbps": 70.94333856314134,
+              "retired": false
+            }
+          ],
+          "mode": "direct",
+          "planned_lanes": [
+            {
+              "endpoint": null,
+              "kind": "direct",
+              "label": "direct",
+              "local_bind": null,
+              "rtt_ms": 201.00834693521077,
+              "throughput_mbps": 63.978175181088034
+            }
+          ],
+          "planner_expected_seconds": 121.71195871687188,
+          "rationale": "direct mode",
+          "size": 1073741824,
+          "transfer_id": "2b1aa815d01b",
+          "url": "https://ash-speed.hetzner.com/1GB.bin",
+          "wall_time_s": 121.146
+        },
+        {
+          "breakdown": {
+            "energy_s": 0.0,
+            "finalize_s": 0.1,
+            "risk_lambda": 0.0,
+            "start_s": 0.2007134169980418,
+            "steady_model": 0.0,
+            "steady_s": 94.36463928438467,
+            "variance_s2": 508.64471769811706
+          },
+          "lanes": [
+            {
+              "bytes_done": 1073741824,
+              "elapsed_s": 79.23370199999772,
+              "errors": 0,
+              "label": "direct",
+              "mbps": 108.41263723863675,
+              "retired": false
+            }
+          ],
+          "mode": "auto",
+          "planned_lanes": [
+            {
+              "endpoint": null,
+              "kind": "direct",
+              "label": "direct",
+              "local_bind": null,
+              "rtt_ms": 200.7134169980418,
+              "throughput_mbps": 82.3152730787323
+            }
+          ],
+          "planner_expected_seconds": 94.6653527013827,
+          "rationale": "direct only",
+          "size": 1073741824,
+          "transfer_id": "211e0019cddc",
+          "url": "https://ash-speed.hetzner.com/1GB.bin",
+          "wall_time_s": 79.268
+        },
+        {
+          "breakdown": {
+            "energy_s": 0.0,
+            "finalize_s": 0.1,
+            "risk_lambda": 0.0,
+            "start_s": 0.2067261670017615,
+            "steady_model": 0.0,
+            "steady_s": 92.04548383114611,
+            "variance_s2": 483.9505186487662
+          },
+          "lanes": [
+            {
+              "bytes_done": 1073741824,
+              "elapsed_s": 85.71354291698663,
+              "errors": 0,
+              "label": "direct",
+              "mbps": 100.216772048722,
+              "retired": false
+            }
+          ],
+          "mode": "auto",
+          "planned_lanes": [
+            {
+              "endpoint": null,
+              "kind": "direct",
+              "label": "direct",
+              "local_bind": null,
+              "rtt_ms": 206.7261670017615,
+              "throughput_mbps": 84.38926852641298
+            }
+          ],
+          "planner_expected_seconds": 92.35220999814787,
+          "rationale": "direct only",
+          "size": 1073741824,
+          "transfer_id": "467837bca3ca",
+          "url": "https://ash-speed.hetzner.com/1GB.bin",
+          "wall_time_s": 85.793
+        },
+        {
+          "breakdown": {
+            "energy_s": 0.0,
+            "finalize_s": 0.1,
+            "risk_lambda": 0.0,
+            "start_s": 0.20444820800912566,
+            "steady_model": 0.0,
+            "steady_s": 94.52125472498606,
+            "variance_s2": 510.33450409719575
+          },
+          "lanes": [
+            {
+              "bytes_done": 1073741824,
+              "elapsed_s": 80.34082745798514,
+              "errors": 0,
+              "label": "direct",
+              "mbps": 106.9186721594593,
+              "retired": false
+            }
+          ],
+          "mode": "auto",
+          "planned_lanes": [
+            {
+              "endpoint": null,
+              "kind": "direct",
+              "label": "direct",
+              "local_bind": null,
+              "rtt_ms": 204.44820800912566,
+              "throughput_mbps": 82.17888213894886
+            }
+          ],
+          "planner_expected_seconds": 94.82570293299518,
+          "rationale": "direct only",
+          "size": 1073741824,
+          "transfer_id": "49591e15dd28",
+          "url": "https://ash-speed.hetzner.com/1GB.bin",
+          "wall_time_s": 80.402
+        },
+        {
+          "breakdown": {
+            "aggregate_steady_s": 77.34013041266999,
+            "chunk_count": 64.0,
+            "chunk_size_bytes": 16777216.0,
+            "energy_s": 0.06,
+            "finalize_s": 0.1,
+            "risk_lambda": 0.0,
+            "start_s": 1.1218066249857657,
+            "steady_model": 1.0,
+            "steady_s": 80.30458314384795,
+            "variance_s2": 122.7939644613931
+          },
+          "lanes": [
+            {
+              "bytes_done": 620756992,
+              "elapsed_s": 83.63008708198322,
+              "errors": 0,
+              "label": "slipstream-helper-tdickers-3.fly.dev",
+              "mbps": 59.38121206464531,
+              "retired": false
+            },
+            {
+              "bytes_done": 218103808,
+              "elapsed_s": 84.18816637498094,
+              "errors": 0,
+              "label": "slipstream-helper-tdickers-2.fly.dev",
+              "mbps": 20.725364847933417,
+              "retired": false
+            },
+            {
+              "bytes_done": 234881024,
+              "elapsed_s": 84.20613366598263,
+              "errors": 0,
+              "label": "slipstream-helper-tdickers.fly.dev",
+              "mbps": 22.314861283781905,
+              "retired": false
+            }
+          ],
+          "mode": "helpers",
+          "planned_lanes": [
+            {
+              "endpoint": "https://slipstream-helper-tdickers-3.fly.dev",
+              "kind": "remote_helper",
+              "label": "slipstream-helper-tdickers-3.fly.dev",
+              "local_bind": null,
+              "rtt_ms": 110.38724999525584,
+              "throughput_mbps": 50.262913267479284
+            },
+            {
+              "endpoint": "https://slipstream-helper-tdickers-2.fly.dev",
+              "kind": "remote_helper",
+              "label": "slipstream-helper-tdickers-2.fly.dev",
+              "local_bind": null,
+              "rtt_ms": 1121.8066249857657,
+              "throughput_mbps": 26.009696281318433
+            },
+            {
+              "endpoint": "https://slipstream-helper-tdickers.fly.dev",
+              "kind": "remote_helper",
+              "label": "slipstream-helper-tdickers.fly.dev",
+              "local_bind": null,
+              "rtt_ms": 999.1377920086961,
+              "throughput_mbps": 22.23556203070754
+            }
+          ],
+          "planner_expected_seconds": 81.58638976883371,
+          "rationale": "helpers mode: all relays",
+          "size": 1073741824,
+          "transfer_id": "62138d93539b",
+          "url": "https://ash-speed.hetzner.com/1GB.bin",
+          "wall_time_s": 84.241
+        }
+      ],
+      "trials": [
+        {
+          "integrity": "BASELINE",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "97.67s",
+          "trial": "curl"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "121.82s",
+          "trial": "direct-only"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "81.24s",
+          "trial": "legacy-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "87.62s",
+          "trial": "planner-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "88.37s",
+          "trial": "planner-fly-plus-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+          "size": "1073741824B",
+          "time": "89.95s",
           "trial": "forced-all-helpers"
         }
       ],

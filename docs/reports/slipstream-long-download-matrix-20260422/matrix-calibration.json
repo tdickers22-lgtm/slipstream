@@ -1,17 +1,17 @@
 {
-  "generated_at": "2026-04-22T19:45:17.591339+00:00",
+  "generated_at": "2026-04-22T19:56:50.977635+00:00",
   "kind_stats": {
     "direct": {
-      "log_cv": 0.221,
-      "median_actual_to_planned": 1.1419,
-      "samples": 3.0,
-      "shrunk_rate_factor": 1.0532
+      "log_cv": 0.1542,
+      "median_actual_to_planned": 1.1876,
+      "samples": 7.0,
+      "shrunk_rate_factor": 1.1094
     },
     "remote_helper": {
-      "log_cv": 0.2459,
-      "median_actual_to_planned": 1.1353,
-      "samples": 6.0,
-      "shrunk_rate_factor": 1.0738
+      "log_cv": 0.2358,
+      "median_actual_to_planned": 1.0036,
+      "samples": 9.0,
+      "shrunk_rate_factor": 1.0023
     }
   },
   "notes": [
@@ -20,13 +20,13 @@
     "lane_rate_cv uses log-ratio dispersion so uncertainty grows with real variance"
   ],
   "objective": {
-    "lane_rate_cv": 0.239,
+    "lane_rate_cv": 0.211,
     "parallelism_efficiency": 1.05,
     "rate_factors": {
-      "direct": 1.0532,
-      "remote_helper": 1.0738
+      "direct": 1.1094,
+      "remote_helper": 1.0023
     }
   },
-  "sample_count": 9,
-  "transfer_count": 5
+  "sample_count": 16,
+  "transfer_count": 10
 }
