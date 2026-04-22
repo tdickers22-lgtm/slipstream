@@ -115,12 +115,14 @@ def analyze_run(run_dir: Path) -> dict[str, Any]:
     summary = _read_json(run_dir / "summary.json")
     events = _read_events(run_dir / "events.jsonl")
     transfers = _transfer_records(events)
+    result = _read_key_value_file(run_dir / "result.txt")
     return {
         "run_dir": str(run_dir),
         "url": summary.get("url") or _first_transfer_url(transfers),
         "curl_sha": summary.get("curl_sha"),
         "trials": _normalize_trials(summary.get("trials", []), transfers),
         "transfers": transfers,
+        "result": result,
     }
 
 
@@ -225,15 +227,19 @@ def build_markdown(
     lines.append("")
     lines.append("| run | URL | trial | time | integrity | planner estimate | data transfer |")
     lines.append("| --- | --- | --- | ---: | --- | ---: | ---: |")
+    extra_rows: list[list[str]] = []
     for run in matrix["runs"]:
         run_name = Path(run["run_dir"]).name
         url = _short(run.get("url") or "")
         trials = {trial["trial"]: trial for trial in run.get("trials", [])}
+        represented_transfers: set[str] = set()
         for name in TRIAL_ORDER:
             trial = trials.get(name)
             if not trial:
                 continue
             transfer = _transfer_for_trial(run.get("transfers", []), name)
+            if transfer and transfer.get("transfer_id"):
+                represented_transfers.add(str(transfer["transfer_id"]))
             lines.append(
                 "| "
                 + " | ".join(
@@ -249,7 +255,34 @@ def build_markdown(
                 )
                 + " |"
             )
+        for transfer in run.get("transfers", []):
+            transfer_id = str(transfer.get("transfer_id") or "")
+            if transfer_id in represented_transfers:
+                continue
+            result = run.get("result") or {}
+            extra_rows.append(
+                [
+                    f"`{run_name}`",
+                    f"`{url}`",
+                    f"`{_short(str(transfer.get('rationale') or transfer.get('mode') or 'transfer'))}`",
+                    _format_seconds(transfer.get("wall_time_s")),
+                    str(
+                        result.get("integrity")
+                        or ("PASS" if transfer.get("wall_time_s") is not None else "n/a")
+                    ),
+                    _format_seconds(transfer.get("planner_expected_seconds")),
+                    _format_seconds(transfer.get("wall_time_s")),
+                ]
+            )
     lines.append("")
+    if extra_rows:
+        lines.append("## Additional Transfers")
+        lines.append("")
+        lines.append("| run | URL | plan | time | integrity | planner estimate | data transfer |")
+        lines.append("| --- | --- | --- | ---: | --- | ---: | ---: |")
+        for row in extra_rows:
+            lines.append("| " + " | ".join(row) + " |")
+        lines.append("")
     lines.append("## Calibration")
     lines.append("")
     cal = matrix["calibration"]
@@ -369,6 +402,19 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return events
     return events
+
+
+def _read_key_value_file(path: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return result
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key:
+            result[key] = value
+    return result
 
 
 def _transfer_records(events: list[dict[str, Any]]) -> list[dict[str, Any]]:

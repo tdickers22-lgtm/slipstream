@@ -5,12 +5,14 @@ from __future__ import annotations
 from slipstream.constants import MIB
 from slipstream.models import DirectProbe, HelperProbe
 from slipstream.planner.core import (
+    PlannerConfig,
     direct_lane_from_probe,
     horizon_for,
     plan as planner_plan,
     plan_upload,
 )
 from slipstream.planner.models import Direction, LaneKind, TransferIntent
+from slipstream.planner.objective import ObjectiveConfig
 
 
 def _intent(size: int, mode: str = "auto") -> TransferIntent:
@@ -120,6 +122,69 @@ class TestPlannerChoice:
         direct = DirectProbe(ok=True, probe_mbps=100.0, first_byte_ms=20.0, score=80.0)
         result = planner_plan(_intent(1 * MIB), direct, [])
         assert result.horizon == "tiny"
+
+    def test_large_transfer_keeps_hybrid_when_helpers_only_gap_is_large(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv(
+            "SLIPSTREAM_PLANNER_CALIBRATION",
+            str(tmp_path / "missing-calibration.json"),
+        )
+        direct = DirectProbe(
+            ok=True,
+            probe_mbps=61.37559095602286,
+            first_byte_ms=214.7654999862425,
+            score=61.37559095602286,
+        )
+        helpers = [
+            _helper_probe("yyz", 50.20232680037048, rtt_ms=118.0595829791855),
+            _helper_probe("nrt", 19.55538980763037, rtt_ms=100.0),
+            _helper_probe("syd", 19.448159264894922, rtt_ms=100.0),
+        ]
+        cfg = PlannerConfig(
+            objective=ObjectiveConfig(
+                parallelism_efficiency=1.0291,
+                direct_rate_factor=1.024,
+                remote_helper_rate_factor=0.9419,
+                lane_rate_cv=0.2062,
+            )
+        )
+
+        result = planner_plan(_intent(10 * 1024 * MIB), direct, helpers, config=cfg)
+
+        assert result.chosen.plan.rationale == "hybrid: direct + top relays"
+        assert LaneKind.DIRECT in {lane.kind for lane in result.chosen.plan.lanes}
+
+    def test_large_transfer_keeps_hybrid_when_direct_override_costs_minutes(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv(
+            "SLIPSTREAM_PLANNER_CALIBRATION",
+            str(tmp_path / "missing-calibration.json"),
+        )
+        direct = DirectProbe(
+            ok=True,
+            probe_mbps=87.0,
+            first_byte_ms=208.0,
+            score=87.0,
+        )
+        helpers = [
+            _helper_probe("yyz", 51.5, rtt_ms=121.0),
+            _helper_probe("syd", 22.2, rtt_ms=100.0),
+            _helper_probe("nrt", 20.8, rtt_ms=100.0),
+        ]
+        cfg = PlannerConfig(
+            objective=ObjectiveConfig(
+                parallelism_efficiency=1.0291,
+                direct_rate_factor=1.024,
+                remote_helper_rate_factor=0.9419,
+                lane_rate_cv=0.2062,
+            )
+        )
+
+        result = planner_plan(_intent(10 * 1024 * MIB), direct, helpers, config=cfg)
+
+        assert result.chosen.plan.rationale == "hybrid: direct + top relays"
 
 
 class TestPlanUpload:

@@ -1,15 +1,15 @@
 %PDF-1.4
 1 0 obj
-<< /Length 2862 >>
+<< /Length 3271 >>
 stream
 BT /F1 9 Tf 48 750 Td
 (SLIPSTREAM LONG-DOWNLOAD MATRIX) Tj
 0 -13 Td
 () Tj
 0 -13 Td
-(Generated: 2026-04-22T19:56:50.977781+00:00) Tj
+(Generated: 2026-04-22T22:32:34.496491+00:00) Tj
 0 -13 Td
-(Runs analyzed: **2**) Tj
+(Runs analyzed: **4**) Tj
 0 -13 Td
 () Tj
 0 -13 Td
@@ -67,23 +67,70 @@ BT /F1 9 Tf 48 750 Td
 0 -13 Td
 (81.59s   84.24s) Tj
 0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   curl   947.30s   BASELINE   n/a) Tj
+0 -13 Td
+(n/a) Tj
+0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   direct-only   1057.38s   PASS) Tj
+0 -13 Td
+(964.91s   1056.17s) Tj
+0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   legacy-with-peer   1046.80s   PASS) Tj
+0 -13 Td
+(1010.01s   1043.66s) Tj
+0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   planner-with-peer   1783.37s   PASS) Tj
+0 -13 Td
+(1040.74s   1777.44s) Tj
+0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   planner-fly-plus-peer   926.49s) Tj
+0 -13 Td
+(PASS   930.76s   918.18s) Tj
+0 -13 Td
+(  20260422-155859   https://ash-speed.hetzner.com/10GB.bin   forced-all-helpers   1179.66s) Tj
+0 -13 Td
+(PASS   870.82s   1170.28s) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Additional Transfers) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(  run   URL   plan   time   integrity   planner estimate   data transfer) Tj
+0 -13 Td
+(  ---   ---   ---   ---:   ---   ---:   ---:) Tj
+0 -13 Td
+(  20260422-181142-postfix-hybrid2   https://ash-speed.hetzner.com/10GB.bin   hybrid: direct +) Tj
+0 -13 Td
+(top relays   1102.10s   PASS   800.59s   1102.10s) Tj
+0 -13 Td
 () Tj
 0 -13 Td
 (Calibration) Tj
 0 -13 Td
 () Tj
+ET
+endstream
+endobj
+2 0 obj
+<< /Type /Page /Parent 6 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 1 0 R >>
+endobj
+3 0 obj
+<< /Length 1141 >>
+stream
+BT /F1 9 Tf 48 750 Td
+(- Lane samples: 29) Tj
 0 -13 Td
-(- Lane samples: 16) Tj
-0 -13 Td
-(- Transfer samples: 10) Tj
+(- Transfer samples: 16) Tj
 0 -13 Td
 (- Parallelism efficiency: 1.05) Tj
 0 -13 Td
-(- Lane-rate CV: 0.211) Tj
+(- Lane-rate CV: 0.5738) Tj
 0 -13 Td
-(- direct rate factor: 1.1094 \(median actual/planned 1.1876\)) Tj
+(- direct rate factor: 1.0874 \(median actual/planned 1.1271\)) Tj
 0 -13 Td
-(- remote_helper rate factor: 1.0023 \(median actual/planned 1.0036\)) Tj
+(- remote_helper rate factor: 1.0017 \(median actual/planned 1.0021\)) Tj
 0 -13 Td
 () Tj
 0 -13 Td
@@ -110,16 +157,7 @@ BT /F1 9 Tf 48 750 Td
 (Artifacts) Tj
 0 -13 Td
 () Tj
-ET
-endstream
-endobj
-2 0 obj
-<< /Type /Page /Parent 6 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 1 0 R >>
-endobj
-3 0 obj
-<< /Length 323 >>
-stream
-BT /F1 9 Tf 48 750 Td
+0 -13 Td
 (- Matrix JSON: docs/reports/slipstream-long-download-matrix-20260422/matrix.json) Tj
 0 -13 Td
 (- Calibration JSON: docs/reports/slipstream-long-download-matrix-20260422/matrix-) Tj
@@ -146,13 +184,13 @@ xref
 0 8
 0000000000 65535 f
 0000000009 00000 n
-0000002923 00000 n
-0000003049 00000 n
-0000003423 00000 n
-0000003549 00000 n
-0000003619 00000 n
-0000003682 00000 n
+0000003332 00000 n
+0000003458 00000 n
+0000004651 00000 n
+0000004777 00000 n
+0000004847 00000 n
+0000004910 00000 n
 trailer << /Size 8 /Root 7 0 R >>
 startxref
-3731
+4959
 %%EOF

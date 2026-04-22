@@ -110,6 +110,16 @@ RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN = 4.0
 # strong direct lane. Without this guard, weak relay pools can look attractive
 # on paper because the estimator cannot know the client's real downlink cap.
 RELAY_ADVANTAGE_OVER_DIRECT_FACTOR = 1.25
+# Helpers-only avoids direct/helper downlink contention, but the amount of
+# planner bias that deserves shrinks as the predicted transfer gets longer.
+# On GB-scale runs, a fixed 2x allowance can hide several minutes of estimated
+# hybrid benefit.
+HELPER_ONLY_SWAP_MAX_RATIO = 2.0
+HELPER_ONLY_SWAP_MIN_RATIO = 1.15
+HELPER_ONLY_SWAP_FULL_BIAS_SECONDS = 30.0
+WEAK_RELAY_DIRECT_GAIN_FRACTION = 0.40
+WEAK_RELAY_MIN_DIRECT_GAIN_SECONDS = 30.0
+WEAK_RELAY_MAX_DIRECT_GAIN_SECONDS = 120.0
 
 
 @dataclass
@@ -630,15 +640,14 @@ def _select(
     )
     if helpers_only is not None and best is not helpers_only:
         best_has_direct = any(l.kind == LaneKind.DIRECT for l in best.plan.lanes)
-        # Threshold tuned to the RIKEN+Fly empirical data: hybrid estimate
-        # said 10s but reality was 30s, helpers-only estimate said 16s and
-        # reality was 16s. So helpers-only within ~2x of hybrid estimate
-        # should win. Skip the swap on tiny plans where direct's startup
-        # advantage is real (sub-10s transfers).
+        # Keep the RIKEN+Fly short-transfer behavior (hybrid estimated ~10s,
+        # helpers-only ~16s, actual hybrid ~30s), but decay that bias for long
+        # transfers where a 2x allowance can leave minutes on the table.
         if (
             best_has_direct
             and selection_score(best) > 5.0
-            and selection_score(helpers_only) <= selection_score(best) * 2.0
+            and selection_score(helpers_only)
+            <= selection_score(best) * _helper_only_swap_ratio(selection_score(best))
             and _relay_mbps(helpers_only) >= (
                 _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
             )
@@ -653,6 +662,8 @@ def _select(
         and _relay_mbps(best) > 0
         and _relay_mbps(best)
         < _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+        and selection_score(direct_only) - selection_score(best)
+        < _weak_relay_required_gain_s(selection_score(direct_only))
     ):
         return direct_only
 
@@ -677,4 +688,32 @@ def _relay_mbps(estimate: PlanEstimate) -> float:
         lane.throughput_mbps or 0.0
         for lane in estimate.plan.lanes
         if lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER, LaneKind.CACHE)
+    )
+
+
+def _helper_only_swap_ratio(best_score_s: float) -> float:
+    """Return the helpers-only allowance over a hybrid score.
+
+    Short downloads get the empirical 2x contention allowance. For longer
+    predicted transfers, the allowance decays toward 15% because the cost of
+    leaving direct idle becomes material in wall-clock seconds.
+    """
+    if best_score_s <= 0:
+        return HELPER_ONLY_SWAP_MIN_RATIO
+    decay = min(1.0, HELPER_ONLY_SWAP_FULL_BIAS_SECONDS / best_score_s)
+    return HELPER_ONLY_SWAP_MIN_RATIO + (
+        (HELPER_ONLY_SWAP_MAX_RATIO - HELPER_ONLY_SWAP_MIN_RATIO) * decay
+    )
+
+
+def _weak_relay_required_gain_s(direct_score_s: float) -> float:
+    """Extra gain required before weak relays can augment a strong direct lane."""
+    if direct_score_s <= 0:
+        return WEAK_RELAY_MIN_DIRECT_GAIN_SECONDS
+    return min(
+        WEAK_RELAY_MAX_DIRECT_GAIN_SECONDS,
+        max(
+            WEAK_RELAY_MIN_DIRECT_GAIN_SECONDS,
+            direct_score_s * WEAK_RELAY_DIRECT_GAIN_FRACTION,
+        ),
     )

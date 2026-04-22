@@ -88,3 +88,39 @@ def test_write_outputs_creates_report_artifacts(tmp_path: Path) -> None:
     assert paths["markdown"].read_text().startswith("# Slipstream Long-Download Matrix")
     assert paths["pdf"].read_bytes().startswith(b"%PDF")
     assert paths["calibration"].exists()
+
+
+def test_write_outputs_includes_targeted_transfer_rows(tmp_path: Path) -> None:
+    matrix = {
+        "generated_at": "2026-04-22T00:00:00+00:00",
+        "repo": "/repo",
+        "run_count": 1,
+        "runs": [
+            {
+                "run_dir": str(tmp_path / "postfix"),
+                "url": "https://example.test/10GB.bin",
+                "trials": [],
+                "transfers": [
+                    {
+                        "transfer_id": "t1",
+                        "rationale": "hybrid: direct + top relays",
+                        "planner_expected_seconds": 800.0,
+                        "wall_time_s": 1114.5,
+                    }
+                ],
+            }
+        ],
+        "calibration": {
+            "sample_count": 0,
+            "transfer_count": 1,
+            "kind_stats": {},
+            "objective": {"rate_factors": {}, "parallelism_efficiency": 0.9, "lane_rate_cv": 0.12},
+        },
+    }
+
+    paths = write_outputs(matrix, tmp_path / "matrix")
+
+    markdown = paths["markdown"].read_text()
+    assert "## Additional Transfers" in markdown
+    assert "hybrid: direct + top relays" in markdown
+    assert "1114.50s" in markdown
