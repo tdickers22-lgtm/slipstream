@@ -104,6 +104,7 @@ async def probe_helper(
         origin_rtt_ms=origin_rtt_ms,
         origin_probe_mbps=origin_probe_mbps,
         probe_mbps=probe_mbps,
+        probe_bytes=expected,
         score=helper_score(probe_mbps, scored_rtt_ms, size),
         region=region,
         cache_hit=cache_hit,

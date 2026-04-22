@@ -6,6 +6,7 @@ import asyncio
 import os
 import platform
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -157,6 +158,7 @@ async def live_replan_task(
     plan_lanes: tuple[LaneCapability, ...],
     stop_event: asyncio.Event,
     config: ReplannerConfig | None = None,
+    chunk_size_bytes: int | None = None,
     emitter: TelemetryEmitter | None = None,
 ) -> None:
     """Watch live engine lanes; retire underperformers; emit telemetry.
@@ -166,6 +168,8 @@ async def live_replan_task(
     decision is made, the corresponding ``engine_lane.active`` is set to
     ``False`` so its worker exits gracefully.
     """
+    if chunk_size_bytes:
+        config = replace(config or ReplannerConfig(), chunk_size_bytes=chunk_size_bytes)
     replanner = LiveReplanner(config=config)
     capability_for: dict[str, LaneCapability] = {}
     for engine_lane, cap in zip(engine_lanes, plan_lanes):

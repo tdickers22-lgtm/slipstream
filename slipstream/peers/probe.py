@@ -34,6 +34,7 @@ class TwoLegProbe:
     leg_a_rtt_ms: float | None = None
     leg_b_rtt_ms: float | None = None
     name: str | None = None
+    probe_bytes: int = 0
     error: str | None = None
 
     @property
@@ -54,6 +55,7 @@ class TwoLegProbe:
             origin_rtt_ms=rtt_ms,
             origin_probe_mbps=self.leg_a_mbps,
             probe_mbps=self.effective_mbps,
+            probe_bytes=self.probe_bytes,
             score=helper_score(self.effective_mbps, rtt_ms, 100 * 1024 * 1024),
             region=self.name or "lan-peer",
             error=self.error,
@@ -92,6 +94,7 @@ async def probe_peer(
         leg_a_rtt_ms=leg_a_rtt_ms,
         leg_b_rtt_ms=leg_b_rtt_ms,
         name=cred.name or helper_label(cred.url),
+        probe_bytes=expected,
         error=err,
     )
 

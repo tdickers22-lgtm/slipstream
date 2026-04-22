@@ -23,11 +23,13 @@ def test_to_helper_probe_projects_effective() -> None:
         leg_a_mbps=80.0, leg_b_mbps=400.0,
         leg_a_rtt_ms=30.0, leg_b_rtt_ms=2.0,
         name="laptop",
+        probe_bytes=4096,
     )
     helper = probe.to_helper_probe()
     assert helper.ok
     assert helper.probe_mbps == 80.0
     assert helper.origin_probe_mbps == 80.0
+    assert helper.probe_bytes == 4096
     assert helper.region == "laptop"
 
 

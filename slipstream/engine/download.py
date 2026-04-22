@@ -70,6 +70,10 @@ LARGE_DIRECT_PROBE_BYTES = 1 * MIB
 HUGE_DIRECT_PROBE_BYTES = 4 * MIB
 LARGE_DIRECT_PROBE_THRESHOLD = 256 * MIB
 HUGE_DIRECT_PROBE_THRESHOLD = 1024 * MIB
+LARGE_HELPER_PROBE_BYTES = 512 * KIB
+HUGE_HELPER_PROBE_BYTES = 1 * MIB
+LARGE_HELPER_PROBE_THRESHOLD = 512 * MIB
+HUGE_HELPER_PROBE_THRESHOLD = 1024 * MIB
 
 
 async def fetch_range_once(
@@ -651,9 +655,15 @@ async def _download_ranged(
                 print(f"warning: {msg}; using direct + any peers", file=sys.stderr)
 
         if helpers:
+            helper_probe_bytes = _helper_probe_bytes_for_size(source.size, probe_bytes)
+            helper_force_probe = _force_helper_probe_for_size(
+                mode, source.size, force_probe
+            )
+            if helper_probe_bytes > probe_bytes:
+                print(f"large transfer helper probe: {helper_probe_bytes / 1e6:.1f} MB")
             selected = await select_helpers(
                 probe, helpers, source.final_url, source.size, secret,
-                max_helpers, probe_bytes, skip_probe, force_probe or mode == "auto",
+                max_helpers, helper_probe_bytes, skip_probe, helper_force_probe,
             )
         elif mode == "helpers" and not registry and not skip_reason:
             print("error: coordinator returned no helpers", file=sys.stderr)
@@ -853,6 +863,29 @@ def _direct_probe_bytes_for_size(size: int, requested: int) -> int:
     return requested
 
 
+def _helper_probe_bytes_for_size(size: int, requested: int) -> int:
+    """Use a slightly larger helper probe when a transfer is large enough.
+
+    Helper probes need to stay cheap because they run once per helper. For
+    GB-class downloads, a 256 KiB sample can still be mostly startup behavior,
+    so raise the floor modestly instead of treating it like a full direct
+    path probe.
+    """
+    requested = max(1, requested)
+    if size >= HUGE_HELPER_PROBE_THRESHOLD:
+        return max(requested, HUGE_HELPER_PROBE_BYTES)
+    if size >= LARGE_HELPER_PROBE_THRESHOLD:
+        return max(requested, LARGE_HELPER_PROBE_BYTES)
+    return requested
+
+
+def _force_helper_probe_for_size(mode: str, size: int, force_probe: bool) -> bool:
+    """Return whether helper selection should measure the destination path."""
+    if force_probe or mode == "auto":
+        return True
+    return mode in {"helpers", "hybrid"} and size >= LARGE_HELPER_PROBE_THRESHOLD
+
+
 def _print_plan(
     source: SourceInfo,
     chunk_size: int,
@@ -904,6 +937,7 @@ async def _run_transfer(
                 engine_lanes=lanes,
                 plan_lanes=planning_result.chosen.plan.lanes,
                 stop_event=replan_stop,
+                chunk_size_bytes=int(manifest.get("chunk_size") or 0) or None,
             )
         )
     try:

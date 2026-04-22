@@ -169,6 +169,7 @@ async def probe_upload_helper(
         fetch_rtt_ms=target_rtt_ms,
         origin_probe_mbps=target_mbps,
         probe_mbps=effective_mbps,
+        probe_bytes=expected,
         score=helper_score(effective_mbps, score_rtt, expected),
         region=region,
     )

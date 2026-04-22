@@ -40,6 +40,8 @@ import math
 import os
 from dataclasses import dataclass
 
+from ..chunking import choose_chunk_size
+from ..constants import MIB
 from .models import DeviceContext, Direction, LaneCapability, LaneKind, PlanCandidate, PlanEstimate
 
 DEFAULT_FINALIZE_SECONDS = 0.1
@@ -52,6 +54,7 @@ DIRECT_CONTENTION_PENALTY = 0.5
 DEFAULT_ENERGY_PENALTY_S = 0.03
 # How much probe throughput noise inflates Var(T_steady) at baseline confidence.
 DEFAULT_LANE_RATE_CV = 0.12
+SCHEDULED_STEADY_THRESHOLD_BYTES = 512 * MIB
 
 
 @dataclass
@@ -98,6 +101,7 @@ def estimate_plan(
     device: DeviceContext | None = None,
     config: ObjectiveConfig | None = None,
     direction: Direction = Direction.DOWNLOAD,
+    chunk_size: int | None = None,
 ) -> PlanEstimate:
     """Return a :class:`PlanEstimate` for ``plan`` assuming ``size_bytes``."""
     cfg = config or ObjectiveConfig()
@@ -111,7 +115,14 @@ def estimate_plan(
         )
 
     t_start = _startup_seconds(plan.lanes, cfg)
-    t_steady = _steady_seconds(plan.lanes, size_bytes, device, cfg, direction=direction)
+    t_steady, steady_breakdown = _steady_seconds(
+        plan.lanes,
+        size_bytes,
+        device,
+        cfg,
+        direction=direction,
+        chunk_size=chunk_size,
+    )
     t_final = cfg.finalize_seconds
     t_energy = _energy_seconds(plan.lanes, cfg)
 
@@ -135,6 +146,7 @@ def estimate_plan(
             "energy_s": t_energy,
             "variance_s2": var_total,
             "risk_lambda": cfg.risk_lambda,
+            **steady_breakdown,
         },
     )
 
@@ -181,17 +193,51 @@ def _steady_seconds(
     device: DeviceContext | None,
     cfg: ObjectiveConfig,
     direction: Direction = Direction.DOWNLOAD,
-) -> float:
-    """Sum lane throughputs with diminishing returns and device cap."""
+    chunk_size: int | None = None,
+) -> tuple[float, dict[str, float]]:
+    """Estimate steady transfer time after lane startup.
+
+    For large multi-lane transfers, simulate the same chunked work-stealing
+    shape the engine will use. The aggregate bandwidth formula is optimistic
+    when there are only a handful of large chunks: the slowest assigned chunk
+    can dominate completion even when summed Mbps looks strong.
+    """
+    rates = _effective_lane_rates_mbps(lanes, device, cfg, direction)
+    effective = sum(rates)
+    if effective <= 0:
+        return float("inf"), {"steady_model": 0.0}
+
+    if size_bytes >= SCHEDULED_STEADY_THRESHOLD_BYTES and len(rates) > 1:
+        fastest = max(rates, default=0.0)
+        actual_chunk_size = choose_chunk_size(
+            size_bytes, len(rates), chunk_size, fastest
+        )
+        scheduled = _scheduled_chunk_seconds(rates, size_bytes, actual_chunk_size)
+        return scheduled, {
+            "steady_model": 1.0,
+            "chunk_size_bytes": float(actual_chunk_size),
+            "chunk_count": float(math.ceil(size_bytes / actual_chunk_size)),
+            "aggregate_steady_s": (size_bytes * 8) / (effective * 1e6),
+        }
+
+    bits = size_bytes * 8
+    return bits / (effective * 1e6), {"steady_model": 0.0}
+
+
+def _effective_lane_rates_mbps(
+    lanes: tuple[LaneCapability, ...],
+    device: DeviceContext | None,
+    cfg: ObjectiveConfig,
+    direction: Direction,
+) -> list[float]:
     has_direct = any(lane.kind == LaneKind.DIRECT for lane in lanes)
     is_mixed_plan = has_direct and len(lanes) > 1
-    mbps_sum = 0.0
+    rates: list[float] = []
     for lane in lanes:
         lane_mbps = lane.throughput_mbps if lane.throughput_mbps is not None else cfg.unknown_mbps
         if is_mixed_plan and lane.kind == LaneKind.DIRECT:
             lane_mbps *= cfg.direct_contention_penalty
-        mbps_sum += lane_mbps
-    effective = mbps_sum * cfg.parallelism_efficiency
+        rates.append(max(0.0, lane_mbps * cfg.parallelism_efficiency))
     if device:
         cap: float | None = None
         if direction == Direction.DOWNLOAD and device.downlink_cap_mbps:
@@ -199,11 +245,32 @@ def _steady_seconds(
         elif direction == Direction.UPLOAD and device.uplink_cap_mbps:
             cap = device.uplink_cap_mbps
         if cap is not None:
-            effective = min(effective, cap)
-    if effective <= 0:
+            total = sum(rates)
+            if total > cap and total > 0:
+                scale = cap / total
+                rates = [rate * scale for rate in rates]
+    return rates
+
+
+def _scheduled_chunk_seconds(
+    rates_mbps: list[float],
+    size_bytes: int,
+    chunk_size: int,
+) -> float:
+    """Greedy list-scheduling ETA for identical lane workers and range chunks."""
+    if not rates_mbps or chunk_size <= 0:
         return float("inf")
-    bits = size_bytes * 8
-    return bits / (effective * 1e6)
+    availability = [0.0 for _ in rates_mbps]
+    remaining = size_bytes
+    while remaining > 0:
+        next_lane = min(range(len(availability)), key=availability.__getitem__)
+        this_chunk = min(chunk_size, remaining)
+        rate = rates_mbps[next_lane]
+        if rate <= 0:
+            return float("inf")
+        availability[next_lane] += (this_chunk * 8) / (rate * 1e6)
+        remaining -= this_chunk
+    return max(availability, default=0.0)
 
 
 def _energy_seconds(lanes: tuple[LaneCapability, ...], cfg: ObjectiveConfig) -> float:

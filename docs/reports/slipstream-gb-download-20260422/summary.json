@@ -1,0 +1,97 @@
+{
+  "branch": "main",
+  "generated_at": "2026-04-22T12:22:04-04:00",
+  "head_before_report_commit": "8bc1b09",
+  "negative_experiment": "A 4-worker parallel direct Range experiment was stopped and backed out after real 1 GiB data showed endpoint throttling and worse throughput.",
+  "planner_changes": [
+    "Force destination helper probes for large explicit helpers/hybrid transfers unless --skip-probe is set.",
+    "Raise helper probe floor to 512 KiB for >=512 MiB transfers and 1 MiB for >=1 GiB transfers.",
+    "Pass actual chunk size into the ETA model and simulate greedy chunk scheduling for large multi-lane transfers.",
+    "Give zero-chunk lanes a first-chunk grace window based on chunk size, lane Mbps, and RTT before retiring them.",
+    "Scale helper slow-start correction down as probe size grows while preserving 256 KiB behavior.",
+    "Limit direct slow-start ramp correction to clearly slow direct probes below 25 Mbps."
+  ],
+  "regression_run": {
+    "run_dir": "/Users/tobiasdicker/slipstream/bench/runs/20260422-113916",
+    "trials": [
+      {"integrity": "BASELINE", "time_s": 85.47, "trial": "curl"},
+      {"integrity": "PASS", "time_s": 114.73, "trial": "direct-only"},
+      {"integrity": "PASS", "time_s": 95.73, "trial": "legacy-with-peer"},
+      {"integrity": "PASS", "time_s": 146.79, "trial": "planner-with-peer"},
+      {"integrity": "PASS", "time_s": 120.58, "trial": "planner-fly-plus-peer"},
+      {"integrity": "PASS", "time_s": 388.74, "trial": "forced-all-helpers"}
+    ],
+    "finding": "Forced-all-helpers retired zero-chunk long-haul helper lanes too early and collapsed into a single-helper tail."
+  },
+  "targeted_forced_helper_verify": {
+    "data_transfer_s": 86.0,
+    "integrity": "PASS",
+    "lane_split": [
+      {"chunks": 35, "label": "slipstream-helper-tdickers-3.fly.dev", "mb": 587.2, "mbps": 56.3},
+      {"chunks": 15, "label": "slipstream-helper-tdickers-2.fly.dev", "mb": 251.7, "mbps": 23.7},
+      {"chunks": 14, "label": "slipstream-helper-tdickers.fly.dev", "mb": 234.9, "mbps": 21.9}
+    ],
+    "planner_estimate_s": 94.9,
+    "run_dir": "/Users/tobiasdicker/slipstream/bench/runs/20260422-120804-rampcal-verify",
+    "sha256": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+    "size_bytes": 1073741824,
+    "url": "https://ash-speed.hetzner.com/1GB.bin"
+  },
+  "final_run": {
+    "run_dir": "/Users/tobiasdicker/slipstream/bench/runs/20260422-120956",
+    "sha256": "9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0",
+    "trials": [
+      {
+        "integrity": "BASELINE",
+        "size": "1073741824B",
+        "time_s": 110.51,
+        "trial": "curl"
+      },
+      {
+        "data_transfer_s": 90.8,
+        "integrity": "PASS",
+        "planner_estimate_s": 166.9,
+        "size": "1073741824B",
+        "time_s": 91.69,
+        "trial": "direct-only"
+      },
+      {
+        "data_transfer_s": 84.1,
+        "integrity": "PASS",
+        "planner_estimate_s": 106.9,
+        "size": "1073741824B",
+        "time_s": 85.78,
+        "trial": "legacy-with-peer"
+      },
+      {
+        "data_transfer_s": 128.7,
+        "integrity": "PASS",
+        "planner_estimate_s": 139.6,
+        "size": "1073741824B",
+        "time_s": 132.18,
+        "trial": "planner-with-peer"
+      },
+      {
+        "data_transfer_s": 90.2,
+        "integrity": "PASS",
+        "planner_estimate_s": 124.3,
+        "size": "1073741824B",
+        "time_s": 97.44,
+        "trial": "planner-fly-plus-peer"
+      },
+      {
+        "data_transfer_s": 92.1,
+        "integrity": "PASS",
+        "planner_estimate_s": 115.9,
+        "size": "1073741824B",
+        "time_s": 99.79,
+        "trial": "forced-all-helpers"
+      }
+    ],
+    "url": "https://ash-speed.hetzner.com/1GB.bin"
+  },
+  "pytest_collected": 320,
+  "pytest_status": "PASS",
+  "repo": "/Users/tobiasdicker/slipstream",
+  "test_command": "venv/bin/python -m pytest -q"
+}

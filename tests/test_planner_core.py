@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from slipstream.constants import MIB
 from slipstream.models import DirectProbe, HelperProbe
-from slipstream.planner.core import horizon_for, plan as planner_plan, plan_upload
+from slipstream.planner.core import (
+    direct_lane_from_probe,
+    horizon_for,
+    plan as planner_plan,
+    plan_upload,
+)
 from slipstream.planner.models import Direction, LaneKind, TransferIntent
 
 
@@ -75,6 +80,21 @@ class TestPlannerChoice:
         result = planner_plan(_intent(500 * MIB, mode="direct"), direct, helpers)
         kinds = [lane.kind for lane in result.chosen.plan.lanes]
         assert kinds == [LaneKind.DIRECT]
+
+    def test_mid_speed_direct_probe_is_not_ramp_inflated(self) -> None:
+        direct = DirectProbe(ok=True, probe_mbps=41.9, first_byte_ms=198.0, score=41.9)
+        lane = direct_lane_from_probe(direct)
+
+        assert lane is not None
+        assert lane.throughput_mbps == 41.9
+
+    def test_very_slow_high_rtt_direct_probe_still_gets_ramp_correction(self) -> None:
+        direct = DirectProbe(ok=True, probe_mbps=15.4, first_byte_ms=210.0, score=15.4)
+        lane = direct_lane_from_probe(direct)
+
+        assert lane is not None
+        assert lane.throughput_mbps is not None
+        assert 50.0 < lane.throughput_mbps < 60.0
 
     def test_helpers_mode_ignores_direct(self) -> None:
         direct = DirectProbe(ok=True, probe_mbps=1000.0, first_byte_ms=5.0, score=900.0)

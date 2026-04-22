@@ -87,3 +87,4 @@ def test_upload_helper_probe_uses_helper_to_target_bottleneck() -> None:
     assert probe.ok
     assert probe.probe_mbps == 50.0
     assert probe.origin_probe_mbps == 50.0
+    assert probe.probe_bytes == 4096

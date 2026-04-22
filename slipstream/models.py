@@ -46,6 +46,7 @@ class HelperProbe:
     origin_rtt_ms: float | None = None
     origin_probe_mbps: float = 0.0
     probe_mbps: float = 0.0
+    probe_bytes: int = 0
     score: float = 0.0
     error: str | None = None
     region: str | None = None

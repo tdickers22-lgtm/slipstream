@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import time
 
+from slipstream.constants import MIB
 from slipstream.planner.models import LaneCapability, LaneKind
 from slipstream.planner.replanner import LiveReplanner, ReplannerConfig
 
 
-def _lane(label: str) -> LaneCapability:
-    return LaneCapability(kind=LaneKind.REMOTE_HELPER, label=label, endpoint=f"https://{label}")
+def _lane(label: str, mbps: float | None = None, rtt_ms: float | None = None) -> LaneCapability:
+    return LaneCapability(
+        kind=LaneKind.REMOTE_HELPER,
+        label=label,
+        endpoint=f"https://{label}",
+        throughput_mbps=mbps,
+        rtt_ms=rtt_ms,
+    )
 
 
 def test_does_not_fire_before_observe_window() -> None:
@@ -50,6 +57,29 @@ def test_fires_when_only_fast_lane_has_done_chunks() -> None:
     assert r.should_replan(), "trigger must fire when fast lane is ready"
     decision = r.decide()
     assert "slow" in decision.retired
+
+
+def test_zero_chunk_lane_gets_first_chunk_grace() -> None:
+    r = LiveReplanner(
+        ReplannerConfig(
+            observe_seconds=0.0,
+            min_chunks_per_lane=1,
+            chunk_size_bytes=16 * MIB,
+            zero_chunk_grace_floor_s=12.0,
+        )
+    )
+    fast = _lane("fast", mbps=60.0, rtt_ms=100.0)
+    slow = _lane("slow", mbps=20.0, rtt_ms=1000.0)
+    r.register(fast)
+    r.register(slow)
+    r.record_chunk(fast, 16 * MIB, 3.0)
+
+    r._started_at = time.monotonic() - 5.0
+    assert not r.should_replan()
+
+    r._started_at = time.monotonic() - 40.0
+    assert r.should_replan()
+    assert "slow" in r.decide().retired
 
 
 def test_keeps_at_least_one_lane() -> None:

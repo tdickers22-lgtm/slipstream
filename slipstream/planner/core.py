@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from urllib.parse import urlparse
 
-from ..constants import MIB
+from ..constants import KIB, MIB
 from ..models import DirectProbe, HelperProbe
 from ..utils import helper_label
 
@@ -88,12 +88,22 @@ PRIOR_MAX_LIFT_FACTOR = 12.0
 # as an empirical Bayesian correction. These values are intentionally bounded
 # and conservative enough that normal low-RTT probes are left unchanged.
 DIRECT_RAMP_RTT_FLOOR_MS = 150.0
-DIRECT_RAMP_MBPS_CEILING = 50.0
+# Only inflate clearly slow direct probes. The 1 GiB Hetzner runs showed
+# mid-speed 4 MiB direct probes can be real endpoint throttling, not TCP
+# startup, and multiplying them produces badly optimistic ETAs.
+DIRECT_RAMP_MBPS_CEILING = 25.0
 DIRECT_RAMP_BASE_MS = 80.0
 DIRECT_RAMP_MAX_FACTOR = 8.0
 RELAY_RAMP_RTT_FLOOR_MS = 150.0
 RELAY_RAMP_MBPS_CEILING = 40.0
 RELAY_RAMP_BASE_MS = 20.0
+# 256 KiB helper probes can under-read long-haul steady state by ~10-12x.
+# Larger probes already observe more of TCP slow-start, so shrink that
+# correction by probe size. The 1 GiB Hetzner/Fly run landed near 4.5x for
+# 1 MiB probes, matching the sqrt-ish decay encoded below.
+RELAY_RAMP_REFERENCE_PROBE_BYTES = 256 * KIB
+RELAY_RAMP_SIZE_DECAY_EXPONENT = 0.7
+RELAY_RAMP_MIN_FACTOR_FOR_LARGE_PROBES = 3.0
 RELAY_RAMP_MAX_FACTOR = 12.0
 RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN = 4.0
 # Relays need a meaningful aggregate advantage before the planner gives up a
@@ -242,7 +252,12 @@ def plan(
     obj = objective_config_from_environment(cfg.objective)
     estimates = tuple(
         estimate_plan(
-            c, size, device=device, config=obj, direction=intent.direction
+            c,
+            size,
+            device=device,
+            config=obj,
+            direction=intent.direction,
+            chunk_size=intent.chunk_size,
         )
         for c in candidates
     )
@@ -307,7 +322,12 @@ def plan_upload(
     obj = objective_config_from_environment(cfg.objective)
     estimates = tuple(
         estimate_plan(
-            c, size, device=device, config=obj, direction=Direction.UPLOAD
+            c,
+            size,
+            device=device,
+            config=obj,
+            direction=Direction.UPLOAD,
+            chunk_size=intent.chunk_size,
         )
         for c in candidates
     )
@@ -384,11 +404,20 @@ def _direct_effective_mbps(probe: DirectProbe) -> float | None:
     )
 
 
+def _helper_ramp_max_factor(probe: HelperProbe) -> float:
+    if probe.probe_bytes <= RELAY_RAMP_REFERENCE_PROBE_BYTES:
+        return RELAY_RAMP_MAX_FACTOR
+    size_ratio = RELAY_RAMP_REFERENCE_PROBE_BYTES / probe.probe_bytes
+    decayed = RELAY_RAMP_MAX_FACTOR * (size_ratio**RELAY_RAMP_SIZE_DECAY_EXPONENT)
+    return max(RELAY_RAMP_MIN_FACTOR_FOR_LARGE_PROBES, decayed)
+
+
 def _helper_effective_mbps(probe: HelperProbe) -> float | None:
     if probe.cache_hit:
         return probe.probe_mbps or probe.origin_probe_mbps or None
+    ramp_max_factor = _helper_ramp_max_factor(probe)
     relay_max_factor = (
-        RELAY_RAMP_MAX_FACTOR
+        ramp_max_factor
         if probe.origin_probe_mbps > 0 and probe.origin_rtt_ms is not None
         else RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN
     )
@@ -406,7 +435,7 @@ def _helper_effective_mbps(probe: HelperProbe) -> float | None:
         rtt_floor_ms=RELAY_RAMP_RTT_FLOOR_MS,
         mbps_ceiling=RELAY_RAMP_MBPS_CEILING,
         base_ms=RELAY_RAMP_BASE_MS,
-        max_factor=RELAY_RAMP_MAX_FACTOR,
+        max_factor=ramp_max_factor,
     )
     if relay is not None and origin is not None:
         return max(probe.probe_mbps or 0.0, min(relay, origin))

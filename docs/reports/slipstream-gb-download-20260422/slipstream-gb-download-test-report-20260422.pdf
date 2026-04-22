@@ -1,0 +1,294 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 3078 >>
+stream
+BT
+/F1 9 Tf
+48 748 Td
+() Tj
+0 -12 Td
+(SLIPSTREAM GB DOWNLOAD PLANNER TEST REPORT) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Generated: 2026-04-22T12:22:04-04:00) Tj
+0 -12 Td
+(Repo: `/Users/tobiasdicker/slipstream`) Tj
+0 -12 Td
+(Branch/head before report commit: `main` / `8bc1b09`) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Executive Summary) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(- Full pytest suite passed: 320 collected tests.) Tj
+0 -12 Td
+(- Real 1 GiB Hetzner benchmark matrix completed all Slipstream modes with byte-for-byte SHA-256 matches.) Tj
+0 -12 Td
+(- The forced-all-helpers case that previously regressed to 388.74s now completes in 99.79s in the final) Tj
+0 -12 Td
+(  full matrix.) Tj
+0 -12 Td
+(- A targeted 1 GiB forced-helper verification after calibration completed in 86.0s with planner estimate) Tj
+0 -12 Td
+(  94.9s.) Tj
+0 -12 Td
+(- The parallel-direct experiment was backed out after real 1 GiB data showed endpoint throttling and) Tj
+0 -12 Td
+(  worse throughput.) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Final 1 GiB Benchmark Matrix) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(URL: `https://ash-speed.hetzner.com/1GB.bin`) Tj
+0 -12 Td
+(SHA-256: `9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0`) Tj
+0 -12 Td
+(Run dir: `/Users/tobiasdicker/slipstream/bench/runs/20260422-120956`) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(| trial | time | integrity | planner estimate | data transfer | size |) Tj
+0 -12 Td
+(| --- | ---: | --- | ---: | ---: | ---: |) Tj
+0 -12 Td
+(| curl | 110.51s | BASELINE | n/a | n/a | 1073741824B |) Tj
+0 -12 Td
+(| direct-only | 91.69s | PASS | 166.9s | 90.8s | 1073741824B |) Tj
+0 -12 Td
+(| legacy-with-peer | 85.78s | PASS | 106.9s | 84.1s | 1073741824B |) Tj
+0 -12 Td
+(| planner-with-peer | 132.18s | PASS | 139.6s | 128.7s | 1073741824B |) Tj
+0 -12 Td
+(| planner-fly-plus-peer | 97.44s | PASS | 124.3s | 90.2s | 1073741824B |) Tj
+0 -12 Td
+(| forced-all-helpers | 99.79s | PASS | 115.9s | 92.1s | 1073741824B |) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Final forced-helper lane split:) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers-3.fly.dev`: 37 chunks, 620.8 MB, 54.0 Mbps) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers-2.fly.dev`: 15 chunks, 251.7 MB, 22.2 Mbps) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers.fly.dev`: 12 chunks, 201.3 MB, 17.5 Mbps) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Earlier Failure Data) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Run dir: `/Users/tobiasdicker/slipstream/bench/runs/20260422-113916`) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(| trial | time | integrity | note |) Tj
+0 -12 Td
+(| --- | ---: | --- | --- |) Tj
+0 -12 Td
+(| curl | 85.47s | BASELINE | reference download |) Tj
+0 -12 Td
+(| direct-only | 114.73s | PASS | direct body validated |) Tj
+0 -12 Td
+(| legacy-with-peer | 95.73s | PASS | direct selected |) Tj
+0 -12 Td
+(| planner-with-peer | 146.79s | PASS | direct selected |) Tj
+0 -12 Td
+(| planner-fly-plus-peer | 120.58s | PASS | relays selected, ETA too optimistic |) Tj
+0 -12 Td
+(| forced-all-helpers | 388.74s | PASS | bad zero-chunk lane retirement caused single-helper tail |) Tj
+0 -12 Td
+() Tj
+ET
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Length 3305 >>
+stream
+BT
+/F1 9 Tf
+48 748 Td
+(The key bug was not integrity. SHA stayed correct. The problem was planning and live replanning for long) Tj
+0 -12 Td
+(  downloads:) Tj
+0 -12 Td
+(- The ETA model treated aggregate bandwidth as continuously divisible even when the engine was) Tj
+0 -12 Td
+(  scheduling a small number of large chunks.) Tj
+0 -12 Td
+(- The live replanner retired high-RTT zero-chunk helper lanes before their first large chunk had a fair) Tj
+0 -12 Td
+(  chance to finish.) Tj
+0 -12 Td
+(- Helper slow-start ramp correction assumed 256 KiB probes even after the engine started using 1 MiB) Tj
+0 -12 Td
+(  probes for GB transfers.) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Targeted Post-Fix Verification) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Run dir: `/Users/tobiasdicker/slipstream/bench/runs/20260422-120804-rampcal-verify`) Tj
+0 -12 Td
+(Mode: `--mode helpers --planner --chunk-size 16m` with three Fly helpers.) Tj
+0 -12 Td
+(Result: PASS, 1073741824 bytes, SHA-256) Tj
+0 -12 Td
+(  `9fd9dd5f52df2974eb7273c14fc2aa6bce71f3b4dc1f704e6875a87ae27e90a0`.) Tj
+0 -12 Td
+(Observed transfer: 86.0s; planner estimate: 94.9s.) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Targeted lane split:) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers-3.fly.dev`: 35 chunks, 587.2 MB, 56.3 Mbps) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers-2.fly.dev`: 15 chunks, 251.7 MB, 23.7 Mbps) Tj
+0 -12 Td
+(- `slipstream-helper-tdickers.fly.dev`: 14 chunks, 234.9 MB, 21.9 Mbps) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Code Changes Covered) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(- Force destination helper probes for large explicit helpers/hybrid transfers unless `--skip-probe` is) Tj
+0 -12 Td
+(  set.) Tj
+0 -12 Td
+(- Raise helper probe floor to 512 KiB for >=512 MiB transfers and 1 MiB for >=1 GiB transfers.) Tj
+0 -12 Td
+(- Pass actual chunk size into the ETA model and simulate greedy chunk scheduling for large multi-lane) Tj
+0 -12 Td
+(  transfers.) Tj
+0 -12 Td
+(- Give zero-chunk lanes a first-chunk grace window based on chunk size, lane Mbps, and RTT before) Tj
+0 -12 Td
+(  retiring them.) Tj
+0 -12 Td
+(- Scale helper slow-start correction down as probe size grows, preserving the old 256 KiB behavior while) Tj
+0 -12 Td
+(  calibrating 1 MiB GB probes.) Tj
+0 -12 Td
+(- Limit direct slow-start ramp correction to clearly slow direct probes below 25 Mbps.) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Validation) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(- `venv/bin/python -m pytest -q`: PASS) Tj
+0 -12 Td
+(- `venv/bin/python -m pytest --collect-only`: 320 tests collected) Tj
+0 -12 Td
+(- Full real 1 GiB matrix: PASS for all Slipstream outputs) Tj
+0 -12 Td
+(- Targeted real 1 GiB forced-helper verification: PASS) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(Artifact Locations) Tj
+0 -12 Td
+() Tj
+0 -12 Td
+() Tj
+0 -12 Td
+(- PDF: `/Users/tobiasdicker/slipstream/docs/reports/slipstream-gb-download-20260422/slipstream-gb-) Tj
+0 -12 Td
+(  download-test-report-20260422.pdf`) Tj
+0 -12 Td
+(- Summary JSON: `/Users/tobiasdicker/slipstream/docs/reports/slipstream-gb-) Tj
+0 -12 Td
+(  download-20260422/summary.json`) Tj
+0 -12 Td
+(- Final benchmark log: `/Users/tobiasdicker/slipstream/bench/runs/20260422-120956/trial.log`) Tj
+0 -12 Td
+(- Targeted verification log: `/Users/tobiasdicker/slipstream/bench/runs/20260422-120804-rampcal-) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 54 >>
+stream
+BT
+/F1 9 Tf
+48 748 Td
+(  verify/slipstream.log`) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 8 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>
+endobj
+9 0 obj
+<< /Type /Catalog /Pages 8 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f
+0000000009 00000 n
+0000000079 00000 n
+0000003209 00000 n
+0000003335 00000 n
+0000006692 00000 n
+0000006818 00000 n
+0000006922 00000 n
+0000007048 00000 n
+0000007117 00000 n
+trailer
+<< /Size 10 /Root 9 0 R >>
+startxref
+7166
+%%EOF

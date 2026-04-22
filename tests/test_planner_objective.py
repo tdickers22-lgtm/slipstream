@@ -56,6 +56,30 @@ class TestEstimatePlan:
         )
         assert many.expected_seconds < one.expected_seconds
 
+    def test_large_multilane_eta_accounts_for_chunk_schedule(self) -> None:
+        cfg = ObjectiveConfig(
+            unknown_rtt_ms=0.0,
+            unknown_mbps=100.0,
+            finalize_seconds=0.0,
+            parallelism_efficiency=1.0,
+            energy_penalty_s=0.0,
+        )
+        size = 1024 * 1024 * 1024
+        plan = PlanCandidate(
+            lanes=(
+                _helper("yyz", 60.0, 120.0),
+                _helper("nrt", 44.0, 1200.0),
+                _helper("syd", 42.0, 1050.0),
+            )
+        )
+
+        est = estimate_plan(plan, size_bytes=size, config=cfg)
+        aggregate = (size * 8) / ((60.0 + 44.0 + 42.0) * 1e6)
+
+        assert est.breakdown["steady_model"] == 1.0
+        assert est.breakdown["chunk_count"] == 8.0
+        assert est.breakdown["steady_s"] > aggregate
+
     def test_device_cap_clamps_combined_throughput(self) -> None:
         device = DeviceContext(hostname="h", os="macos", downlink_cap_mbps=100.0)
         plan = PlanCandidate(

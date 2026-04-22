@@ -322,6 +322,7 @@ async def run_upload_queue(
                 engine_lanes=lanes,
                 plan_lanes=planning_result.chosen.plan.lanes,
                 stop_event=replan_stop,
+                chunk_size_bytes=chunks[0].size if chunks else None,
             )
         )
     warnings: list[str] = []

@@ -58,6 +58,7 @@ def test_probe_helper_marks_cache_hit() -> None:
 
     probe = asyncio.run(go())
     assert probe.ok
+    assert probe.probe_bytes == len(payload)
     assert probe.cache_hit
     assert probe.cache_bytes == len(payload)
     assert probe.cache_sha256 == "abc"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from slipstream.constants import MIB
+from slipstream.constants import KIB, MIB
 from slipstream.models import DirectProbe, HelperProbe
 from slipstream.planner.core import (
     _apply_prior,
@@ -107,9 +107,23 @@ class TestProbeRamp:
             fetch_rtt_ms=234.0,
             origin_probe_mbps=66.4,
             origin_rtt_ms=18.0,
+            probe_bytes=256 * KIB,
         )
         cap = helper_lane_from_probe(probe)
         assert 34.0 < (cap.throughput_mbps or 0.0) < 36.0
+
+    def test_large_helper_probe_uses_smaller_ramp_correction(self) -> None:
+        probe = HelperProbe(
+            url="https://syd.example",
+            ok=True,
+            probe_mbps=5.7,
+            fetch_rtt_ms=1208.0,
+            origin_probe_mbps=4.9,
+            origin_rtt_ms=763.0,
+            probe_bytes=1 * MIB,
+        )
+        cap = helper_lane_from_probe(probe)
+        assert 21.5 < (cap.throughput_mbps or 0.0) < 22.8
 
 
 class TestFilterSlowRelays:
