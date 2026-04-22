@@ -1,0 +1,189 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R 11 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+6 0 obj
+<< /Length 3838 >>
+stream
+q
+1 0 0 1 0 0 cm
+BT /F2 16 Tf 48 742 Td (Slipstream Real Download Test Report) Tj ET
+BT /F1 9 Tf 48 726 Td () Tj ET
+BT /F1 9 Tf 48 714 Td () Tj ET
+BT /F1 9 Tf 48 702 Td (Generated: 2026-04-22 03:46:34) Tj ET
+BT /F3 9 Tf 48 690 Td (Repo: /Users/tobiasdicker/slipstream) Tj ET
+BT /F3 9 Tf 48 678 Td (Branch/head: main / 5b9fc7d) Tj ET
+BT /F1 9 Tf 48 666 Td () Tj ET
+BT /F1 9 Tf 48 654 Td () Tj ET
+BT /F2 13 Tf 48 642 Td (Executive Summary) Tj ET
+BT /F1 9 Tf 48 626 Td () Tj ET
+BT /F1 9 Tf 48 614 Td (- Pytest: PASS, 301 tests collected and executed with exit code 0.) Tj ET
+BT /F1 9 Tf 48 602 Td (- Local stack: 5/5 runs passed with SHA-256 and size checks, covering 488.6 MB of local) Tj ET
+BT /F1 9 Tf 48 590 Td (   transfer data.) Tj ET
+BT /F1 9 Tf 48 578 Td (- External downloads: 12 successful Slipstream full-file outputs across public sources, all) Tj ET
+BT /F1 9 Tf 48 566 Td (   SHA-256 matched the curl baseline.) Tj ET
+BT /F1 9 Tf 48 554 Td (- External full-file bytes: 338.2 MB via curl baselines and 933.5 MB via successful Slipstream) Tj ET
+BT /F1 9 Tf 48 542 Td (   outputs.) Tj ET
+BT /F1 9 Tf 48 530 Td (- External failures recorded: 8; these are real current behavior, not ignored/mocked results.) Tj ET
+BT /F1 9 Tf 48 518 Td () Tj ET
+BT /F1 9 Tf 48 506 Td () Tj ET
+BT /F2 13 Tf 48 494 Td (Commands/Harnesses Used) Tj ET
+BT /F1 9 Tf 48 478 Td () Tj ET
+BT /F1 9 Tf 48 466 Td (- `venv/bin/python -m pytest -q`) Tj ET
+BT /F1 9 Tf 48 454 Td (- `./scripts/run_local_stack_test.sh auto|helpers|auto-large|helpers-large`) Tj ET
+BT /F1 9 Tf 48 442 Td (- `./scripts/demo_relay_beats_direct.sh` with isolated `SLIPSTREAM_PRIORS` for the passing run) Tj ET
+BT /F1 9 Tf 48 430 Td (- `./bench/phase2_real.sh` against Python.org, Google Go downloads, Hetzner speed test, and) Tj ET
+BT /F1 9 Tf 48 418 Td (   Riken/kernel.org mirror) Tj ET
+BT /F1 9 Tf 48 406 Td () Tj ET
+BT /F1 9 Tf 48 394 Td () Tj ET
+BT /F2 13 Tf 48 382 Td (Local Stack Results) Tj ET
+BT /F1 9 Tf 48 366 Td () Tj ET
+BT /F3 7 Tf 48 354 Td (| mode | bytes | ok | sha256 | helper lane | telemetry | run dir |) Tj ET
+BT /F3 7 Tf 48 342 Td (| --- | ---: | --- | --- | --- | ---: | --- |) Tj ET
+BT /F3 7 Tf 48 330 Td (| auto | 2097152 | True | True | False | 3 | `run-20260422-033601` |) Tj ET
+BT /F3 7 Tf 48 318 Td (| helpers | 25165824 | True | True | True | 3 | `run-20260422-033609` |) Tj ET
+BT /F3 7 Tf 48 306 Td (| auto-large | 125829120 | True | True | False | 3 | `run-20260422-033614` |) Tj ET
+BT /F3 7 Tf 48 294 Td (| helpers-large | 209715200 | True | True | True | 3 | `run-20260422-033621` |) Tj ET
+BT /F3 7 Tf 48 282 Td (| demo-asymmetric-auto | 125829120 | True | True | True |  | `demo-asym-20260422-033731` |) Tj ET
+BT /F1 9 Tf 48 270 Td () Tj ET
+BT /F1 9 Tf 48 258 Td () Tj ET
+BT /F2 13 Tf 48 246 Td (External Download Results) Tj ET
+BT /F1 9 Tf 48 230 Td () Tj ET
+BT /F1 9 Tf 48 218 Td () Tj ET
+BT /F2 10 Tf 48 206 Td (https://www.python.org/ftp/python/3.12.7/Python-3.12.7.tgz) Tj ET
+BT /F1 9 Tf 48 194 Td () Tj ET
+BT /F3 7 Tf 48 182 Td (| trial | status | time | size | sha prefix |) Tj ET
+BT /F3 7 Tf 48 170 Td (| --- | --- | ---: | ---: | --- |) Tj ET
+BT /F3 7 Tf 48 158 Td (| curl | BASELINE | 2.24s | 27016272B | 73ac8fe78022 |) Tj ET
+BT /F3 7 Tf 48 146 Td (| direct-only | FAIL | 0.26s | no output |  |) Tj ET
+BT /F3 7 Tf 48 134 Td (| legacy-with-peer | PASS | 2.97s | 27016272B | 73ac8fe78022 |) Tj ET
+BT /F3 7 Tf 48 122 Td (| planner-with-peer | PASS | 3.00s | 27016272B | 73ac8fe78022 |) Tj ET
+BT /F3 7 Tf 48 110 Td (| planner-fly-plus-peer | PASS | 2.96s | 27016272B | 73ac8fe78022 |) Tj ET
+BT /F3 7 Tf 48 98 Td (| forced-all-helpers | PASS | 3.86s | 27016272B | 73ac8fe78022 |) Tj ET
+BT /F1 9 Tf 48 86 Td () Tj ET
+BT /F1 9 Tf 48 74 Td () Tj ET
+BT /F2 10 Tf 48 62 Td (https://ash-speed.hetzner.com/100MB.bin) Tj ET
+BT /F1 9 Tf 48 50 Td () Tj ET
+Q
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 4519 >>
+stream
+q
+1 0 0 1 0 0 cm
+BT /F3 7 Tf 48 742 Td (| trial | status | time | size | sha prefix |) Tj ET
+BT /F3 7 Tf 48 730 Td (| --- | --- | ---: | ---: | --- |) Tj ET
+BT /F3 7 Tf 48 718 Td (| curl | BASELINE | 11.89s | 104857600B | 29c1b58304c8 |) Tj ET
+BT /F3 7 Tf 48 706 Td (| direct-only | FAIL | 0.38s | no output |  |) Tj ET
+BT /F3 7 Tf 48 694 Td (| legacy-with-peer | FAIL | 0.31s | no output |  |) Tj ET
+BT /F3 7 Tf 48 682 Td (| planner-with-peer | FAIL | 0.32s | no output |  |) Tj ET
+BT /F3 7 Tf 48 670 Td (| planner-fly-plus-peer | FAIL | 0.33s | no output |  |) Tj ET
+BT /F3 7 Tf 48 658 Td (| forced-all-helpers | FAIL | 0.34s | no output |  |) Tj ET
+BT /F1 9 Tf 48 646 Td () Tj ET
+BT /F1 9 Tf 48 634 Td () Tj ET
+BT /F2 10 Tf 48 622 Td (https://dl.google.com/go/go1.23.2.darwin-arm64.tar.gz) Tj ET
+BT /F1 9 Tf 48 610 Td () Tj ET
+BT /F3 7 Tf 48 598 Td (| trial | status | time | size | sha prefix |) Tj ET
+BT /F3 7 Tf 48 586 Td (| --- | --- | ---: | ---: | --- |) Tj ET
+BT /F3 7 Tf 48 574 Td (| curl | BASELINE | 5.77s | 71637661B | d87031194fe3 |) Tj ET
+BT /F3 7 Tf 48 562 Td (| direct-only | FAIL | 0.40s | no output |  |) Tj ET
+BT /F3 7 Tf 48 550 Td (| legacy-with-peer | PASS | 7.07s | 71637661B | d87031194fe3 |) Tj ET
+BT /F3 7 Tf 48 538 Td (| planner-with-peer | PASS | 6.91s | 71637661B | d87031194fe3 |) Tj ET
+BT /F3 7 Tf 48 526 Td (| planner-fly-plus-peer | PASS | 6.23s | 71637661B | d87031194fe3 |) Tj ET
+BT /F3 7 Tf 48 514 Td (| forced-all-helpers | PASS | 7.21s | 71637661B | d87031194fe3 |) Tj ET
+BT /F1 9 Tf 48 502 Td () Tj ET
+BT /F1 9 Tf 48 490 Td () Tj ET
+BT /F2 10 Tf 48 478 Td (https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz) Tj ET
+BT /F1 9 Tf 48 466 Td () Tj ET
+BT /F3 7 Tf 48 454 Td (| trial | status | time | size | sha prefix |) Tj ET
+BT /F3 7 Tf 48 442 Td (| --- | --- | ---: | ---: | --- |) Tj ET
+BT /F3 7 Tf 48 430 Td (| curl | BASELINE | 18.60s | 134728520B | 2ca1f17051a4 |) Tj ET
+BT /F3 7 Tf 48 418 Td (| direct-only | FAIL | 0.83s | no output |  |) Tj ET
+BT /F3 7 Tf 48 406 Td (| legacy-with-peer | PASS | 27.86s | 134728520B | 2ca1f17051a4 |) Tj ET
+BT /F3 7 Tf 48 394 Td (| planner-with-peer | PASS | 22.49s | 134728520B | 2ca1f17051a4 |) Tj ET
+BT /F3 7 Tf 48 382 Td (| planner-fly-plus-peer | PASS | 33.82s | 134728520B | 2ca1f17051a4 |) Tj ET
+BT /F3 7 Tf 48 370 Td (| forced-all-helpers | PASS | 13.76s | 134728520B | 2ca1f17051a4 |) Tj ET
+BT /F1 9 Tf 48 358 Td () Tj ET
+BT /F1 9 Tf 48 346 Td () Tj ET
+BT /F2 13 Tf 48 334 Td (Findings) Tj ET
+BT /F1 9 Tf 48 318 Td () Tj ET
+BT /F1 9 Tf 48 306 Td (1. Successful Slipstream downloads were real network transfers and every PASS row matched the) Tj ET
+BT /F1 9 Tf 48 294 Td (   curl SHA-256 baseline byte-for-byte.) Tj ET
+BT /F1 9 Tf 48 282 Td (2. `--mode direct` with the default v2 planner failed on the HEAD-good public sources with) Tj ET
+BT /F1 9 Tf 48 270 Td (   `error: no usable download lane`. The current engine skips direct probing in direct mode, but) Tj ET
+BT /F1 9 Tf 48 258 Td (   the planner still needs a direct lane to build a direct-mode plan.) Tj ET
+BT /F1 9 Tf 48 246 Td (3. The Hetzner 100 MB object proved a source compatibility gap: `curl` downloaded it and the) Tj ET
+BT /F1 9 Tf 48 234 Td (   Range pre-flight returned 206, but HEAD disconnected, so all Slipstream modes aborted before) Tj ET
+BT /F1 9 Tf 48 222 Td (   transfer.) Tj ET
+BT /F1 9 Tf 48 210 Td (4. The first asymmetric local demo using canonical priors selected direct despite a slow fresh) Tj ET
+BT /F1 9 Tf 48 198 Td (   direct probe and was stopped after crawling on the throttled path. Rerunning with isolated) Tj ET
+BT /F1 9 Tf 48 186 Td (   fresh priors selected the helper relay and passed. That suggests stale priors need stronger) Tj ET
+BT /F1 9 Tf 48 174 Td (   current-probe correction or aging.) Tj ET
+BT /F1 9 Tf 48 162 Td (5. On the Riken/kernel mirror, forced Fly helpers beat curl in this run: 13.76s versus 18.60s,) Tj ET
+BT /F1 9 Tf 48 150 Td (   with matching SHA-256. Planner auto still chose direct because measured relay probes were) Tj ET
+BT /F1 9 Tf 48 138 Td (   weak/noisy.) Tj ET
+BT /F1 9 Tf 48 126 Td () Tj ET
+BT /F1 9 Tf 48 114 Td () Tj ET
+BT /F2 13 Tf 48 102 Td (Artifact Locations) Tj ET
+BT /F1 9 Tf 48 86 Td () Tj ET
+BT /F1 9 Tf 48 74 Td (- PDF: `docs/reports/slipstream-real-download-20260422/slipstream-real-download-test-) Tj ET
+BT /F1 9 Tf 48 62 Td (   report-20260422.pdf`) Tj ET
+BT /F1 9 Tf 48 50 Td (- Summary JSON: `docs/reports/slipstream-real-download-20260422/summary.json`) Tj ET
+Q
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+10 0 obj
+<< /Length 419 >>
+stream
+q
+1 0 0 1 0 0 cm
+BT /F1 9 Tf 48 742 Td (- Raw external artifacts: ignored under `bench/runs/20260422-033748`, `033824`, `033903`,) Tj ET
+BT /F1 9 Tf 48 730 Td (   `033952`) Tj ET
+BT /F1 9 Tf 48 718 Td (- Raw local artifacts: ignored under `.slipstream-local-runs/run-20260422-033601`, `033609`,) Tj ET
+BT /F1 9 Tf 48 706 Td (   `033614`, `033621`, and `demo-asym-20260422-033731`) Tj ET
+BT /F1 9 Tf 48 694 Td () Tj ET
+Q
+endstream
+endobj
+11 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 10 0 R >>
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000134 00000 n 
+0000000204 00000 n 
+0000000279 00000 n 
+0000000347 00000 n 
+0000004237 00000 n 
+0000004383 00000 n 
+0000008954 00000 n 
+0000009100 00000 n 
+0000009571 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+9719
+%%EOF

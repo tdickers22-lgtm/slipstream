@@ -1,0 +1,259 @@
+{
+  "generated_at": "2026-04-22T03:46:34",
+  "repo": "/Users/tobiasdicker/slipstream",
+  "branch": "main",
+  "head": "5b9fc7d",
+  "pytest": {
+    "status": "PASS",
+    "collected": 301
+  },
+  "local_stack": [
+    {
+      "ok": true,
+      "sha256_match": true,
+      "size_match": true,
+      "slipstream_exit": 0,
+      "run_dir": "/Users/tobiasdicker/slipstream/.slipstream-local-runs/run-20260422-033601",
+      "test_mode": "auto",
+      "bytes": 2097152,
+      "telemetry_events": 3,
+      "billing_lines": 1,
+      "log_suggests_direct_only": true,
+      "log_mentions_helper_lane": false,
+      "note": "small auto: often direct-only (expected)"
+    },
+    {
+      "ok": true,
+      "sha256_match": true,
+      "size_match": true,
+      "slipstream_exit": 0,
+      "run_dir": "/Users/tobiasdicker/slipstream/.slipstream-local-runs/run-20260422-033609",
+      "test_mode": "helpers",
+      "bytes": 25165824,
+      "telemetry_events": 3,
+      "billing_lines": 1,
+      "log_suggests_direct_only": false,
+      "log_mentions_helper_lane": true,
+      "note": "helpers mode: ok requires a lane line containing 18081 (relay)"
+    },
+    {
+      "ok": true,
+      "sha256_match": true,
+      "size_match": true,
+      "slipstream_exit": 0,
+      "run_dir": "/Users/tobiasdicker/slipstream/.slipstream-local-runs/run-20260422-033614",
+      "test_mode": "auto-large",
+      "bytes": 125829120,
+      "telemetry_events": 3,
+      "billing_lines": 1,
+      "log_suggests_direct_only": true,
+      "log_mentions_helper_lane": false,
+      "note": "120 MiB auto: planner may use hybrid/helpers (not required for ok)"
+    },
+    {
+      "ok": true,
+      "sha256_match": true,
+      "size_match": true,
+      "slipstream_exit": 0,
+      "run_dir": "/Users/tobiasdicker/slipstream/.slipstream-local-runs/run-20260422-033621",
+      "test_mode": "helpers-large",
+      "bytes": 209715200,
+      "telemetry_events": 3,
+      "billing_lines": 1,
+      "log_suggests_direct_only": false,
+      "log_mentions_helper_lane": true,
+      "note": "helpers mode: ok requires a lane line containing 18081 (relay)"
+    },
+    {
+      "ok": true,
+      "sha256_match": true,
+      "size_match": true,
+      "slipstream_exit": 0,
+      "run_dir": "/Users/tobiasdicker/slipstream/.slipstream-local-runs/demo-asym-20260422-033731",
+      "test_mode": "demo-asymmetric-auto",
+      "bytes": 125829120,
+      "log_suggests_direct_only": false,
+      "log_mentions_helper_lane": true,
+      "note": "Expect relay: origin throttles client GETs only; helper upstream is unthrottled."
+    }
+  ],
+  "external_downloads": [
+    {
+      "curl_sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+      "trials": [
+        {
+          "sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+          "size": "27016272B",
+          "time": "2.24s",
+          "trial": "curl"
+        },
+        {
+          "time": "0.26s",
+          "trial": "direct-only"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+          "size": "27016272B",
+          "time": "2.97s",
+          "trial": "legacy-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+          "size": "27016272B",
+          "time": "3.00s",
+          "trial": "planner-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+          "size": "27016272B",
+          "time": "2.96s",
+          "trial": "planner-fly-plus-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "73ac8fe780227bf371add8373c3079f42a0dc62deff8d612cd15a618082ab623",
+          "size": "27016272B",
+          "time": "3.86s",
+          "trial": "forced-all-helpers"
+        }
+      ],
+      "url": "https://www.python.org/ftp/python/3.12.7/Python-3.12.7.tgz"
+    },
+    {
+      "curl_sha": "29c1b58304c8a9064b747e3f313304a75b88fbebfedafb3275006367fe202df8",
+      "trials": [
+        {
+          "sha": "29c1b58304c8a9064b747e3f313304a75b88fbebfedafb3275006367fe202df8",
+          "size": "104857600B",
+          "time": "11.89s",
+          "trial": "curl"
+        },
+        {
+          "time": "0.38s",
+          "trial": "direct-only"
+        },
+        {
+          "time": "0.31s",
+          "trial": "legacy-with-peer"
+        },
+        {
+          "time": "0.32s",
+          "trial": "planner-with-peer"
+        },
+        {
+          "time": "0.33s",
+          "trial": "planner-fly-plus-peer"
+        },
+        {
+          "time": "0.34s",
+          "trial": "forced-all-helpers"
+        }
+      ],
+      "url": "https://ash-speed.hetzner.com/100MB.bin"
+    },
+    {
+      "curl_sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+      "trials": [
+        {
+          "sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+          "size": "71637661B",
+          "time": "5.77s",
+          "trial": "curl"
+        },
+        {
+          "time": "0.40s",
+          "trial": "direct-only"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+          "size": "71637661B",
+          "time": "7.07s",
+          "trial": "legacy-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+          "size": "71637661B",
+          "time": "6.91s",
+          "trial": "planner-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+          "size": "71637661B",
+          "time": "6.23s",
+          "trial": "planner-fly-plus-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "d87031194fe3e01abdcaf3c7302148ade97a7add6eac3fec26765bcb3207b80f",
+          "size": "71637661B",
+          "time": "7.21s",
+          "trial": "forced-all-helpers"
+        }
+      ],
+      "url": "https://dl.google.com/go/go1.23.2.darwin-arm64.tar.gz"
+    },
+    {
+      "curl_sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+      "trials": [
+        {
+          "sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+          "size": "134728520B",
+          "time": "18.60s",
+          "trial": "curl"
+        },
+        {
+          "time": "0.83s",
+          "trial": "direct-only"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+          "size": "134728520B",
+          "time": "27.86s",
+          "trial": "legacy-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+          "size": "134728520B",
+          "time": "22.49s",
+          "trial": "planner-with-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+          "size": "134728520B",
+          "time": "33.82s",
+          "trial": "planner-fly-plus-peer"
+        },
+        {
+          "integrity": "PASS",
+          "sha": "2ca1f17051a430f6fed1196e4952717507171acfd97d96577212502703b25deb",
+          "size": "134728520B",
+          "time": "13.76s",
+          "trial": "forced-all-helpers"
+        }
+      ],
+      "url": "https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz"
+    }
+  ],
+  "totals": {
+    "curl_baseline_bytes": 338240053,
+    "slipstream_successful_external_outputs": 12,
+    "slipstream_failed_external_trials": 8,
+    "slipstream_successful_external_bytes": 933529812,
+    "local_validated_bytes": 488636416
+  },
+  "findings": [
+    "All successful Slipstream external outputs matched curl SHA-256 exactly.",
+    "--mode direct with the default planner produced no usable lane on HEAD-good public sources.",
+    "Hetzner 100MB.bin served Range GET but disconnected on HEAD; Slipstream currently aborts instead of falling back.",
+    "Canonical priors can overpower a fresh asymmetric probe; fresh isolated priors selected the helper relay correctly."
+  ]
+}
