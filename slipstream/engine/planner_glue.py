@@ -91,6 +91,34 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
     return lanes
 
 
+def direct_standby_from_result(result: PlanningResult) -> tuple[list[Lane], tuple[LaneCapability, ...]]:
+    """Return standby direct lane(s) when a non-direct plan has direct fallback.
+
+    The engine can keep these workers dormant and only activate them if live
+    helper throughput collapses. This is intentionally limited to direct-only
+    candidates the planner already scored; helpers mode does not invent a
+    direct path the user did not allow.
+    """
+    if any(lane.kind == LaneKind.DIRECT for lane in result.chosen.plan.lanes):
+        return [], ()
+    direct = min(
+        (
+            estimate
+            for estimate in result.candidates
+            if estimate.plan.lanes
+            and all(lane.kind == LaneKind.DIRECT for lane in estimate.plan.lanes)
+        ),
+        key=selection_score,
+        default=None,
+    )
+    if direct is None:
+        return [], ()
+    lanes = plan_to_engine_lanes(direct.plan)
+    for lane in lanes:
+        lane.standby = True
+    return lanes, direct.plan.lanes
+
+
 def emit_plan_selected(
     transfer_id: str, result: PlanningResult, emitter: TelemetryEmitter | None = None
 ) -> None:
@@ -128,7 +156,10 @@ def emit_plan_selected(
 
 
 def emit_replan(
-    transfer_id: str, retired_labels: tuple[str, ...], reason: str,
+    transfer_id: str,
+    retired_labels: tuple[str, ...],
+    reason: str,
+    activated_labels: tuple[str, ...] = (),
     emitter: TelemetryEmitter | None = None,
 ) -> None:
     emitter = emitter or get_emitter()
@@ -136,7 +167,11 @@ def emit_replan(
         Event(
             kind=EventKind.PLAN_REPLANNED,
             transfer_id=transfer_id,
-            payload={"retired": list(retired_labels), "reason": reason},
+            payload={
+                "retired": list(retired_labels),
+                "activated": list(activated_labels),
+                "reason": reason,
+            },
         )
     )
 
@@ -168,11 +203,14 @@ async def live_replan_task(
     decision is made, the corresponding ``engine_lane.active`` is set to
     ``False`` so its worker exits gracefully.
     """
+    config = config or ReplannerConfig()
     if chunk_size_bytes:
-        config = replace(config or ReplannerConfig(), chunk_size_bytes=chunk_size_bytes)
+        config = replace(config, chunk_size_bytes=chunk_size_bytes)
     replanner = LiveReplanner(config=config)
     capability_for: dict[str, LaneCapability] = {}
     for engine_lane, cap in zip(engine_lanes, plan_lanes):
+        if engine_lane.standby:
+            continue
         replanner.register(cap)
         capability_for[cap.label] = cap
 
@@ -182,7 +220,7 @@ async def live_replan_task(
     while not stop_event.is_set():
         await asyncio.sleep(poll_interval)
         for engine_lane, cap in zip(engine_lanes, plan_lanes):
-            if not engine_lane.active:
+            if not engine_lane.active or engine_lane.standby:
                 continue
             replanner.record_chunk(cap, 0, 0.0)
             state = next(
@@ -194,14 +232,78 @@ async def live_replan_task(
                 state.chunks_done = engine_lane.chunks_done
                 state.errors = engine_lane.errors
 
+        activated = _activate_standby_direct_if_needed(
+            engine_lanes, observed_s=replanner.observed_seconds(), config=config
+        )
+        if activated:
+            emit_replan(
+                transfer_id,
+                (),
+                "activated standby direct lane after helper throughput collapse",
+                tuple(activated),
+                emitter,
+            )
+            break
+
         if replanner.should_replan():
             decision = replanner.decide()
             if decision.retired:
                 for engine_lane, cap in zip(engine_lanes, plan_lanes):
                     if cap.label in decision.retired:
                         engine_lane.active = False
-                emit_replan(transfer_id, decision.retired, decision.reason, emitter)
+                activated = _activate_standby_direct_if_needed(
+                    engine_lanes, observed_s=replanner.observed_seconds(), config=config
+                )
+                emit_replan(
+                    transfer_id,
+                    decision.retired,
+                    decision.reason,
+                    tuple(activated),
+                    emitter,
+                )
             break
+
+
+def _activate_standby_direct_if_needed(
+    engine_lanes: list[Lane],
+    *,
+    observed_s: float,
+    config: ReplannerConfig,
+) -> list[str]:
+    standby_direct = [
+        lane
+        for lane in engine_lanes
+        if lane.kind == "direct" and lane.standby and lane.active
+    ]
+    if not standby_direct:
+        return []
+
+    primary = [lane for lane in engine_lanes if not lane.standby and lane.active]
+    if not primary:
+        return _activate_lanes(standby_direct)
+
+    if observed_s < config.direct_takeover_observe_seconds:
+        return []
+
+    measured_mbps = sum(lane.measured_mbps for lane in primary if lane.bytes_done > 0)
+    if measured_mbps <= 0:
+        if any(lane.errors > 0 for lane in primary):
+            return _activate_lanes(standby_direct)
+        return []
+
+    direct_mbps = max((lane.probe_mbps for lane in standby_direct), default=0.0)
+    if direct_mbps > 0 and measured_mbps < direct_mbps * config.direct_takeover_factor:
+        return _activate_lanes(standby_direct)
+    return []
+
+
+def _activate_lanes(lanes: list[Lane]) -> list[str]:
+    labels: list[str] = []
+    for lane in lanes:
+        lane.standby = False
+        lane.active = True
+        labels.append(lane.label)
+    return labels
 
 
 def new_transfer_id() -> str:

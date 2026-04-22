@@ -94,6 +94,7 @@ class Lane:
     cache_bytes: int = 0
     cache_elapsed_s: float = 0.0
     active: bool = True
+    standby: bool = False
 
     @property
     def id(self) -> str:

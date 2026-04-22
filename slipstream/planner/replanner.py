@@ -67,6 +67,8 @@ class ReplannerConfig:
     zero_chunk_grace_factor: float = 3.0
     zero_chunk_grace_floor_s: float = 12.0
     zero_chunk_grace_cap_s: float = 60.0
+    direct_takeover_factor: float = 0.75
+    direct_takeover_observe_seconds: float = 8.0
 
 
 class LiveReplanner:
@@ -95,8 +97,11 @@ class LiveReplanner:
     def active_lanes(self) -> list[LaneLive]:
         return [state for state in self._lanes.values() if not state.retired]
 
+    def observed_seconds(self) -> float:
+        return time.monotonic() - self._started_at
+
     def should_replan(self) -> bool:
-        observed = time.monotonic() - self._started_at
+        observed = self.observed_seconds()
         if observed < self.config.observe_seconds:
             return False
         active = self.active_lanes()

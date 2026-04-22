@@ -41,6 +41,18 @@ class TestChooseChunkSize:
         chunk = choose_chunk_size(size=500 * MIB, lane_count=4, requested=None)
         assert chunk % MIB == 0
 
+    def test_gb_multilane_caps_chunk_duration(self) -> None:
+        chunk = choose_chunk_size(
+            size=1024 * MIB,
+            lane_count=3,
+            requested=None,
+            fastest_probe_mbps=60.0,
+        )
+        chunks = (1024 * MIB) // chunk + (1 if (1024 * MIB) % chunk else 0)
+
+        assert chunk < MAX_AUTO_CHUNK
+        assert chunks >= 12
+
     def test_size_smaller_than_min_chunk_caps_at_file(self) -> None:
         assert choose_chunk_size(size=1 * MIB, lane_count=1, requested=None) == 1 * MIB
 

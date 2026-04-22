@@ -38,10 +38,11 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..chunking import choose_chunk_size
 from ..constants import MIB
+from .calibration import load_calibration_from_environment
 from .models import DeviceContext, Direction, LaneCapability, LaneKind, PlanCandidate, PlanEstimate
 
 DEFAULT_FINALIZE_SECONDS = 0.1
@@ -72,26 +73,45 @@ class ObjectiveConfig:
     # λ in T_robust = E[T] + λ·√Var(T). 0 = rank by mean only.
     risk_lambda: float = 0.0
     lane_rate_cv: float = DEFAULT_LANE_RATE_CV
+    direct_rate_factor: float = 1.0
+    remote_helper_rate_factor: float = 1.0
+    local_peer_rate_factor: float = 1.0
+    cache_rate_factor: float = 1.0
 
 
 def objective_config_from_environment(base: ObjectiveConfig | None = None) -> ObjectiveConfig:
-    """Merge ``base`` with ``SLIPSTREAM_PLANNER_RISK_LAMBDA`` when set."""
+    """Merge ``base`` with planner objective environment overrides."""
     cfg = base or ObjectiveConfig()
     raw = os.environ.get("SLIPSTREAM_PLANNER_RISK_LAMBDA", "").strip()
     if raw:
         try:
-            return ObjectiveConfig(
-                finalize_seconds=cfg.finalize_seconds,
-                unknown_mbps=cfg.unknown_mbps,
-                unknown_rtt_ms=cfg.unknown_rtt_ms,
-                parallelism_efficiency=cfg.parallelism_efficiency,
-                direct_contention_penalty=cfg.direct_contention_penalty,
-                energy_penalty_s=cfg.energy_penalty_s,
-                risk_lambda=float(raw),
-                lane_rate_cv=cfg.lane_rate_cv,
-            )
+            cfg = replace(cfg, risk_lambda=float(raw))
         except ValueError:
             pass
+    calibration = load_calibration_from_environment()
+    if calibration is not None:
+        cfg = replace(
+            cfg,
+            parallelism_efficiency=(
+                calibration.parallelism_efficiency
+                if calibration.parallelism_efficiency is not None
+                else cfg.parallelism_efficiency
+            ),
+            direct_contention_penalty=(
+                calibration.direct_contention_penalty
+                if calibration.direct_contention_penalty is not None
+                else cfg.direct_contention_penalty
+            ),
+            lane_rate_cv=(
+                calibration.lane_rate_cv
+                if calibration.lane_rate_cv is not None
+                else cfg.lane_rate_cv
+            ),
+            direct_rate_factor=calibration.factor_for_kind("direct"),
+            remote_helper_rate_factor=calibration.factor_for_kind("remote_helper"),
+            local_peer_rate_factor=calibration.factor_for_kind("local_peer"),
+            cache_rate_factor=calibration.factor_for_kind("cache"),
+        )
     return cfg
 
 
@@ -235,6 +255,7 @@ def _effective_lane_rates_mbps(
     rates: list[float] = []
     for lane in lanes:
         lane_mbps = lane.throughput_mbps if lane.throughput_mbps is not None else cfg.unknown_mbps
+        lane_mbps *= _rate_factor_for_kind(lane.kind, cfg)
         if is_mixed_plan and lane.kind == LaneKind.DIRECT:
             lane_mbps *= cfg.direct_contention_penalty
         rates.append(max(0.0, lane_mbps * cfg.parallelism_efficiency))
@@ -250,6 +271,18 @@ def _effective_lane_rates_mbps(
                 scale = cap / total
                 rates = [rate * scale for rate in rates]
     return rates
+
+
+def _rate_factor_for_kind(kind: LaneKind, cfg: ObjectiveConfig) -> float:
+    if kind == LaneKind.DIRECT:
+        return cfg.direct_rate_factor
+    if kind == LaneKind.REMOTE_HELPER:
+        return cfg.remote_helper_rate_factor
+    if kind == LaneKind.LOCAL_PEER:
+        return cfg.local_peer_rate_factor
+    if kind == LaneKind.CACHE:
+        return cfg.cache_rate_factor
+    return 1.0
 
 
 def _scheduled_chunk_seconds(

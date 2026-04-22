@@ -48,7 +48,7 @@ from ..planner import (
     explain_planning_result,
 )
 from ..planner.core import PRIOR_DISCOUNT, PRIOR_MAX_LIFT_FACTOR, plan as planner_plan
-from ..planner.models import Direction
+from ..planner.models import Direction, LaneCapability
 from ..probes.direct import probe_direct
 from ..probes.helpers import select_helpers
 from ..probes.source import resolve_source
@@ -58,6 +58,7 @@ from .relay_fetch import RelayFetchContext
 from .planner_glue import (
     build_device_context,
     default_priors,
+    direct_standby_from_result,
     emit_plan_selected,
     live_replan_task,
     new_transfer_id,
@@ -256,6 +257,9 @@ async def _worker_loop(
     while not stop_event.is_set():
         if not lane.active:
             return
+        if lane.standby:
+            await asyncio.sleep(0.2)
+            continue
         try:
             chunk = await asyncio.wait_for(queue.get(), timeout=0.2)
         except asyncio.TimeoutError:
@@ -710,6 +714,7 @@ async def _download_ranged(
             extra_direct_probes=extra_direct_probes if extra_direct_probes else None,
         )
         lanes = plan_to_engine_lanes(planning_result.chosen.plan)
+        standby_lanes, standby_plan_lanes = direct_standby_from_result(planning_result)
         lane_reason = f"planner: {planning_result.chosen.plan.rationale}"
         emit_plan_selected(transfer_id, planning_result)
         print(f"planner horizon: {planning_result.horizon}")
@@ -721,6 +726,8 @@ async def _download_ranged(
         )
         print(f"planner explanation: {explain_planning_result(planning_result)}")
     else:
+        standby_lanes = []
+        standby_plan_lanes = ()
         relays = [*selected, *peer_probes]
         lanes, lane_reason = choose_lanes(
             mode,
@@ -754,6 +761,9 @@ async def _download_ranged(
             f"resuming verified partial download: "
             f"{completed_bytes / 1e6:.1f} MB already done"
         )
+    if standby_lanes:
+        labels = ", ".join(lane.label for lane in standby_lanes)
+        print(f"standby direct takeover armed: {labels}")
 
     relay_ctx = RelayFetchContext(relay_crypto_enabled_from_env())
     return await _run_transfer(
@@ -761,6 +771,8 @@ async def _download_ranged(
         pending_chunks, completed_bytes, max_chunk_attempts, output, coordinator,
         transfer_id=transfer_id,
         planning_result=planning_result,
+        standby_lanes=standby_lanes,
+        standby_plan_lanes=standby_plan_lanes,
         priors=priors,
         write_receipt=write_receipt,
         relay_ctx=relay_ctx,
@@ -922,11 +934,20 @@ async def _run_transfer(
     *,
     transfer_id: str | None = None,
     planning_result: PlanningResult | None = None,
+    standby_lanes: list[Lane] | None = None,
+    standby_plan_lanes: tuple[LaneCapability, ...] = (),
     priors: PriorsStore | None = None,
     write_receipt: bool = False,
     relay_ctx: RelayFetchContext | None = None,
 ) -> int:
     fd = os.open(tmp, os.O_WRONLY)
+    transfer_lanes = [*lanes, *(standby_lanes or [])]
+    replan_plan_lanes: tuple[LaneCapability, ...] = ()
+    if planning_result is not None:
+        replan_plan_lanes = (
+            *planning_result.chosen.plan.lanes,
+            *standby_plan_lanes,
+        )
     replan_stop: asyncio.Event | None = None
     replan_task: asyncio.Task | None = None
     if planning_result is not None and transfer_id is not None:
@@ -934,8 +955,8 @@ async def _run_transfer(
         replan_task = asyncio.create_task(
             live_replan_task(
                 transfer_id=transfer_id,
-                engine_lanes=lanes,
-                plan_lanes=planning_result.chosen.plan.lanes,
+                engine_lanes=transfer_lanes,
+                plan_lanes=replan_plan_lanes,
                 stop_event=replan_stop,
                 chunk_size_bytes=int(manifest.get("chunk_size") or 0) or None,
             )
@@ -947,7 +968,7 @@ async def _run_transfer(
         ) as progress:
             t_wall0 = time.perf_counter()
             fatal_errors, warnings = await run_chunk_queue(
-                client, lanes, source.final_url, fd, secret, progress,
+                client, transfer_lanes, source.final_url, fd, secret, progress,
                 pending_chunks, max_chunk_attempts, manifest, manifest_path,
                 source_size=source.size,
                 relay_ctx=relay_ctx,
@@ -966,7 +987,9 @@ async def _run_transfer(
                         print(f"  - {w}", file=sys.stderr)
                 os.close(fd)
                 print(f"partial state kept for resume: {tmp}", file=sys.stderr)
-                await report_helper_outcomes(client, coordinator, source.final_url, lanes)
+                await report_helper_outcomes(
+                    client, coordinator, source.final_url, transfer_lanes
+                )
                 if transfer_id:
                     get_emitter().emit(
                         Event(
@@ -993,7 +1016,7 @@ async def _run_transfer(
 
     tmp.replace(output)
     manifest_path.unlink(missing_ok=True)
-    for lane in lanes:
+    for lane in transfer_lanes:
         if lane.bytes_done:
             mbps = lane.measured_mbps
             cache_note = f", {lane.cache_hits} cache hit(s)" if lane.cache_hits else ""
@@ -1004,9 +1027,9 @@ async def _run_transfer(
 
     if planning_result is not None and priors is not None:
         update_priors_from_lanes(
-            priors, source.final_url, lanes, planning_result.chosen.plan.lanes
+            priors, source.final_url, transfer_lanes, replan_plan_lanes
         )
-    await report_helper_outcomes(client, coordinator, source.final_url, lanes)
+    await report_helper_outcomes(client, coordinator, source.final_url, transfer_lanes)
     planner_expected = (
         planning_result.chosen.expected_seconds
         if planning_result is not None and planning_result.chosen.expected_seconds != float("inf")
@@ -1018,7 +1041,7 @@ async def _run_transfer(
             source.final_url,
             size=source.size,
             wall_time_s=wall_s,
-            lanes=lanes,
+            lanes=transfer_lanes,
             planner_expected_seconds=planner_expected,
         )
         print(f"receipt: {receipt_path}")
@@ -1034,7 +1057,7 @@ async def _run_transfer(
                 "errors": lane.errors,
                 "retired": not lane.active,
             }
-            for lane in lanes
+            for lane in transfer_lanes
         ],
     }
     if planning_result is not None:

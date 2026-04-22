@@ -76,8 +76,30 @@ def choose_chunk_size(
 
     effective_min = _effective_min_chunk(size, lanes, target_chunks)
     chunk_size = min(MAX_AUTO_CHUNK, max(effective_min, raw))
+    duration_cap = _large_transfer_duration_cap(size, fastest_probe_mbps)
+    if duration_cap is not None:
+        chunk_size = max(effective_min, min(chunk_size, duration_cap))
     chunk_size = math.ceil(chunk_size / MIB) * MIB
     return min(size, chunk_size)
+
+
+def _large_transfer_duration_cap(size: int, fastest_probe_mbps: float) -> int | None:
+    """Cap GB-class chunk duration so work stealing can correct bad probes.
+
+    For long downloads, the cost of a few extra range requests is smaller than
+    the cost of handing a high-RTT helper a giant first chunk that becomes the
+    tail of the transfer. The cap is based on the fastest measured lane so
+    faster links can still use larger chunks.
+    """
+    if size < 512 * MIB or fastest_probe_mbps <= 0:
+        return None
+    if size < 4 * 1024 * MIB:
+        target_seconds = 10.0
+    elif size < 16 * 1024 * MIB:
+        target_seconds = 18.0
+    else:
+        target_seconds = 30.0
+    return max(MIN_AUTO_CHUNK, int((fastest_probe_mbps * 1e6 / 8) * target_seconds))
 
 
 def _effective_min_chunk(size: int, lanes: int, target_chunks: int) -> int:

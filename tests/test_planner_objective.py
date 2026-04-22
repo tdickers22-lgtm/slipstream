@@ -11,7 +11,11 @@ from slipstream.planner.models import (
     LaneKind,
     PlanCandidate,
 )
-from slipstream.planner.objective import ObjectiveConfig, estimate_plan
+from slipstream.planner.objective import (
+    ObjectiveConfig,
+    estimate_plan,
+    objective_config_from_environment,
+)
 
 
 def _direct(mbps: float = 100.0, rtt_ms: float = 20.0) -> LaneCapability:
@@ -77,8 +81,40 @@ class TestEstimatePlan:
         aggregate = (size * 8) / ((60.0 + 44.0 + 42.0) * 1e6)
 
         assert est.breakdown["steady_model"] == 1.0
-        assert est.breakdown["chunk_count"] == 8.0
+        assert est.breakdown["chunk_count"] >= 12.0
         assert est.breakdown["steady_s"] > aggregate
+
+    def test_calibration_file_adjusts_lane_rate_factors(self, tmp_path, monkeypatch) -> None:
+        calibration = tmp_path / "calibration.json"
+        calibration.write_text(
+            """
+            {
+              "objective": {
+                "rate_factors": {"direct": 0.5},
+                "parallelism_efficiency": 1.0,
+                "lane_rate_cv": 0.25
+              }
+            }
+            """
+        )
+        monkeypatch.setenv("SLIPSTREAM_PLANNER_CALIBRATION", str(calibration))
+        size = 100 * 1024 * 1024
+
+        calibrated = estimate_plan(
+            PlanCandidate(lanes=(_direct(100, 0),)),
+            size_bytes=size,
+            config=objective_config_from_environment(),
+        )
+        baseline = estimate_plan(
+            PlanCandidate(lanes=(_direct(100, 0),)),
+            size_bytes=size,
+            config=ObjectiveConfig(parallelism_efficiency=1.0),
+        )
+
+        assert calibrated.breakdown["steady_s"] == pytest.approx(
+            baseline.breakdown["steady_s"] * 2
+        )
+        assert calibrated.breakdown["variance_s2"] > baseline.breakdown["variance_s2"]
 
     def test_device_cap_clamps_combined_throughput(self) -> None:
         device = DeviceContext(hostname="h", os="macos", downlink_cap_mbps=100.0)

@@ -1,0 +1,125 @@
+%PDF-1.4
+1 0 obj
+<< /Length 2366 >>
+stream
+BT /F1 9 Tf 48 750 Td
+(SLIPSTREAM LONG-DOWNLOAD MATRIX) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Generated: 2026-04-22T19:45:17.591664+00:00) Tj
+0 -13 Td
+(Runs analyzed: **1**) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Results) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(  run   URL   trial   time   integrity   planner estimate   data transfer) Tj
+0 -13 Td
+(  ---   ---   ---   ---:   ---   ---:   ---:) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   curl   110.51s   BASELINE   n/a) Tj
+0 -13 Td
+(n/a) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   direct-only   91.69s   PASS) Tj
+0 -13 Td
+(166.92s   90.79s) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   legacy-with-peer   85.78s   PASS) Tj
+0 -13 Td
+(106.91s   84.07s) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   planner-with-peer   132.18s   PASS) Tj
+0 -13 Td
+(139.64s   128.72s) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   planner-fly-plus-peer   97.44s) Tj
+0 -13 Td
+(PASS   124.32s   90.18s) Tj
+0 -13 Td
+(  20260422-120956   https://ash-speed.hetzner.com/1GB.bin   forced-all-helpers   99.79s   PASS) Tj
+0 -13 Td
+(115.89s   92.11s) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Calibration) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(- Lane samples: 9) Tj
+0 -13 Td
+(- Transfer samples: 5) Tj
+0 -13 Td
+(- Parallelism efficiency: 1.05) Tj
+0 -13 Td
+(- Lane-rate CV: 0.239) Tj
+0 -13 Td
+(- direct rate factor: 1.0532 \(median actual/planned 1.1419\)) Tj
+0 -13 Td
+(- remote_helper rate factor: 1.0738 \(median actual/planned 1.1353\)) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Use this calibration with:) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(SLIPSTREAM_PLANNER_CALIBRATION=docs/reports/slipstream-long-download-matrix-20260422/matrix-) Tj
+0 -13 Td
+(calibration.json) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Or install it as the default user calibration with:) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(cp docs/reports/slipstream-long-download-matrix-20260422/matrix-calibration.json) Tj
+0 -13 Td
+(~/.slipstream/planner-calibration.json) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(Artifacts) Tj
+0 -13 Td
+() Tj
+0 -13 Td
+(- Matrix JSON: docs/reports/slipstream-long-download-matrix-20260422/matrix.json) Tj
+0 -13 Td
+(- Calibration JSON: docs/reports/slipstream-long-download-matrix-20260422/matrix-) Tj
+0 -13 Td
+(calibration.json) Tj
+0 -13 Td
+(- PDF: docs/reports/slipstream-long-download-matrix-20260422/matrix.pdf) Tj
+ET
+endstream
+endobj
+2 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 1 0 R >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [2 0 R] /Count 1 >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f
+0000000009 00000 n
+0000002427 00000 n
+0000002553 00000 n
+0000002623 00000 n
+0000002680 00000 n
+trailer << /Size 6 /Root 5 0 R >>
+startxref
+2729
+%%EOF
