@@ -212,6 +212,8 @@ Goal: another laptop or desktop on your LAN runs `slipstream-helper`; your downl
 | `SLIPSTREAM_PEER_DISCOVERY_PORT` | UDP port for broadcast discovery (default `8787`). |
 | `SLIPSTREAM_REQUIRE_HTTPS_HELPERS` | `1`: drop `http://` helper URLs from the coordinator list so relays use TLS only. |
 | `SLIPSTREAM_BIND_ADDRESSES` | Comma-separated local IPs — one **parallel direct lane** per address (multi‑WAN / multi‑NIC). When set, unbound direct probes are skipped for that run. |
+| `SLIPSTREAM_DOWNLINK_CAP_MBPS` | Optional download cap for planner scoring. Set this to your measured downlink, e.g. `110`, when benchmarking on a known home link. |
+| `SLIPSTREAM_UPLINK_CAP_MBPS` | Optional upload cap for planner scoring. |
 | `SLIPSTREAM_WHOLEFILE_GZIP` | `auto` / `on` / `off` — selective gzip for **whole-file** direct downloads only (sources without byte ranges). |
 | `SLIPSTREAM_COMPRESS_THRESHOLD` | `0.0`–`1.0` compressibility bar for `auto` whole-file gzip (default `0.12`). |
 | `SLIPSTREAM_HELPER_SEND_UPSTREAM_HINT` | `1`: helper adds `X-Slipstream-Helper: 1` on upstream Range GETs for private origins or the asymmetric local demo. |
@@ -471,10 +473,15 @@ bench/bench.sh https://your-test-url
 python bench/benchmark.py \
     https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz \
     --methods curl,aria2c,slipstream --trials 5 --out bench/out/run1
+
+# Large real-world sanity check; quote the URL and keep flags as separate args.
+SLIPSTREAM_DOWNLINK_CAP_MBPS=110 python bench/benchmark.py \
+    "https://www.releases.ubuntu.com/24.04/ubuntu-24.04.4-live-server-amd64.iso" \
+    --methods curl,slipstream --trials 2 --out bench/out/ubuntu-24.04
 ```
 
 Emits a markdown report (`bench/out/run1.md`) with median/mean/min/max throughput, standard deviation, coefficient of variation, failure counts, speedup vs curl, wall-clock time saved, and integrity checks, plus JSON and CSV sidecars with raw trials.
-Set `SLIPSTREAM_ARGS` to pass tuning flags through the benchmark harness, e.g. `SLIPSTREAM_ARGS="--chunk-size 64m"` or `SLIPSTREAM_ARGS="--probe-helpers --max-helpers 3"`.
+Set `SLIPSTREAM_ARGS` to pass tuning flags through the benchmark harness, e.g. `SLIPSTREAM_ARGS="--chunk-size 64m"` or `SLIPSTREAM_ARGS="--probe-helpers --max-helpers 3"`. For home-link tests, set `SLIPSTREAM_DOWNLINK_CAP_MBPS` to your measured downlink so the planner does not assume helpers can exceed the physical local ceiling.
 
 The most honest test uses a source with no CDN edge near you — CDN-fronted URLs mute the gap.
 
@@ -482,7 +489,7 @@ The most honest test uses a source with no CDN edge near you — CDN-fronted URL
 
 ## Current limitations
 
-- **Probes are TCP-slow-start-dominated on high-RTT links.** A 256 KB probe on a ~500 ms-RTT connection measures mostly the slow-start ramp, not steady state. v2 subtracts TTFB from probe Mbps and merges with post-transfer priors, but the *first* transfer to a new destination still lacks good data. The planner compensates by falling back to direct when signals are weak.
+- **Probes are TCP-slow-start-dominated on high-RTT links.** Tiny probes on ~500 ms RTT routes measure mostly TCP startup, not steady state. v2 uses a larger direct probe for large downloads, subtracts TTFB from probe Mbps, normalizes host priors such as `www.example.com` vs `example.com`, and falls back to direct when relay signals are only comparable instead of clearly stronger.
 - **Loopback peers don't add bandwidth, only cache.** A peer at `127.0.0.1` shares your device's uplink with the direct lane, so they compete. v2 detects loopback endpoints and excludes them from hybrid plans — they remain useful for serving cached chunks on repeat transfers. For actual parallelism on a LAN, the peer needs to be on a different device.
 - **Coordinator intelligence is file-backed.** It now ingests helper outcomes and helper health reports, applies ASN/region/trust/load/price policy, and returns ranked recommendations, but it is still a lightweight self-hosted control plane rather than a managed global service.
 - **Browser hook is an unpacked extension.** Packaging/signing and Firefox/Safari variants are still future work.

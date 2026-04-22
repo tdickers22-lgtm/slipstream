@@ -20,10 +20,14 @@ from slipstream.planner.models import (
 from slipstream.planner.priors import PriorsStore
 
 
-def _intent(size: int, mode: str = "auto") -> TransferIntent:
+def _intent(
+    size: int,
+    mode: str = "auto",
+    source_url: str = "https://example.com/file.bin",
+) -> TransferIntent:
     return TransferIntent(
         direction=Direction.DOWNLOAD,
-        source_url="https://example.com/file.bin",
+        source_url=source_url,
         target="/tmp/x",
         size_hint=size,
         mode=mode,
@@ -158,3 +162,38 @@ class TestIntegration:
         )
         kinds = {lane.kind for lane in result.chosen.plan.lanes}
         assert LaneKind.REMOTE_HELPER in kinds
+
+    def test_large_download_uses_www_normalized_fast_direct_prior(
+        self, tmp_path: Path
+    ) -> None:
+        """Regression for releases.ubuntu.com vs www.releases.ubuntu.com.
+
+        A tiny direct probe can under-measure a high-RTT direct path. If a
+        previous transfer proved the bare host is fast, the www alias should
+        reuse that prior and reject weak relays.
+        """
+        priors = PriorsStore(path=tmp_path / "priors.json")
+        priors.update(
+            "https://releases.ubuntu.com/24.04/ubuntu.iso",
+            "direct",
+            mbps=100.0,
+            rtt_ms=226.0,
+        )
+        direct = _direct(mbps=10.9, rtt_ms=305.0)
+        helpers = [
+            _helper("https://h1.example", mbps=11.4, rtt_ms=438.0),
+            _helper("https://h2.example", mbps=2.0, rtt_ms=1179.0),
+            _helper("https://h3.example", mbps=1.7, rtt_ms=1222.0),
+        ]
+
+        result = planner_plan(
+            intent=_intent(
+                3_405_469_696,
+                source_url="https://www.releases.ubuntu.com/24.04/ubuntu.iso",
+            ),
+            direct_probe=direct,
+            helper_probes=helpers,
+            priors=priors,
+        )
+
+        assert [lane.kind for lane in result.chosen.plan.lanes] == [LaneKind.DIRECT]

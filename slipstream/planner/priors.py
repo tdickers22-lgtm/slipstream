@@ -68,14 +68,21 @@ class PriorsStore:
 
     def get(self, destination_url: str, lane_id: str) -> PriorMetrics | None:
         self.load()
-        return self._data.get(_key(destination_url, lane_id))
+        for key in _candidate_keys(destination_url, lane_id):
+            prior = self._data.get(key)
+            if prior is not None:
+                return prior
+        return None
 
     def update(
         self, destination_url: str, lane_id: str, mbps: float, rtt_ms: float | None
     ) -> None:
         self.load()
         key = _key(destination_url, lane_id)
+        legacy_key = _legacy_key(destination_url, lane_id)
         prior = self._data.get(key)
+        if prior is None and legacy_key != key:
+            prior = self._data.pop(legacy_key, None)
         if prior is None:
             self._data[key] = PriorMetrics(
                 mbps=mbps,
@@ -93,8 +100,49 @@ class PriorsStore:
 
 
 def _key(destination_url: str, lane_id: str) -> str:
+    host = _destination_host(destination_url)
+    return f"{host}::{lane_id}"
+
+
+def _legacy_key(destination_url: str, lane_id: str) -> str:
     host = urlparse(destination_url).netloc or destination_url
     return f"{host}::{lane_id}"
+
+
+def _candidate_keys(destination_url: str, lane_id: str) -> tuple[str, ...]:
+    primary = _key(destination_url, lane_id)
+    legacy = _legacy_key(destination_url, lane_id)
+    if legacy == primary:
+        return (primary,)
+    return (primary, legacy)
+
+
+def _destination_host(destination_url: str) -> str:
+    """Normalize cosmetic host aliases without merging distinct ports."""
+    try:
+        parsed = urlparse(destination_url)
+    except ValueError:
+        return destination_url
+
+    host = parsed.hostname
+    if not host:
+        raw = parsed.netloc or destination_url
+        return raw.lower().rstrip(".")
+
+    normalized = host.lower().rstrip(".")
+    if normalized.startswith("www."):
+        normalized = normalized[4:]
+
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    default_port = (parsed.scheme == "http" and port == 80) or (
+        parsed.scheme == "https" and port == 443
+    )
+    if port is not None and not default_port:
+        normalized = f"{normalized}:{port}"
+    return normalized
 
 
 def _ema(previous: float, sample: float, alpha: float) -> float:

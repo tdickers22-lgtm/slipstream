@@ -52,6 +52,39 @@ def test_different_destinations_do_not_collide(tmp_path: Path) -> None:
     assert store.get("https://b.example/x", "helper:h1").mbps == 500.0
 
 
+def test_www_alias_reuses_bare_host_prior(tmp_path: Path) -> None:
+    store = PriorsStore(path=tmp_path / "priors.json")
+    store.update("https://releases.ubuntu.com/24.04/file.iso", "direct", 100.0, 225.0)
+
+    prior = store.get("https://www.releases.ubuntu.com/24.04/file.iso", "direct")
+
+    assert prior is not None
+    assert prior.mbps == 100.0
+
+
+def test_legacy_www_key_still_reads(tmp_path: Path) -> None:
+    path = tmp_path / "priors.json"
+    path.write_text(
+        json.dumps(
+            {
+                "www.example.com::helper:https://h1.example": {
+                    "mbps": 40.0,
+                    "rtt_ms": 80.0,
+                    "trials": 2,
+                    "last_seen_epoch": 1.0,
+                }
+            }
+        )
+    )
+    store = PriorsStore(path=path)
+
+    prior = store.get("https://www.example.com/file.bin", "helper:https://h1.example")
+
+    assert prior is not None
+    assert prior.mbps == 40.0
+    assert prior.trials == 2
+
+
 def test_save_writes_json(tmp_path: Path) -> None:
     path = tmp_path / "priors.json"
     store = PriorsStore(path=path)

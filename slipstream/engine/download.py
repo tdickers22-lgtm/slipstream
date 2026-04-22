@@ -17,6 +17,7 @@ from ..chunking import build_chunks, choose_chunk_size
 from ..constants import (
     FETCH_TIMEOUT,
     KIB,
+    MIB,
     SKIP_HELPERS_DIRECT_MBPS_FLOOR,
     SKIP_HELPERS_FILE_SIZE_CEILING,
     STREAM_CHUNK_SIZE,
@@ -64,6 +65,11 @@ from .planner_glue import (
     report_helper_outcomes,
     update_priors_from_lanes,
 )
+
+LARGE_DIRECT_PROBE_BYTES = 1 * MIB
+HUGE_DIRECT_PROBE_BYTES = 4 * MIB
+LARGE_DIRECT_PROBE_THRESHOLD = 256 * MIB
+HUGE_DIRECT_PROBE_THRESHOLD = 1024 * MIB
 
 
 async def fetch_range_once(
@@ -558,6 +564,10 @@ async def _download_ranged(
             probe, source, output, force, write_receipt=write_receipt
         )
 
+    direct_probe_bytes = _direct_probe_bytes_for_size(source.size, probe_bytes)
+    if direct_probe_bytes > probe_bytes and mode not in {"direct", "helpers"}:
+        print(f"large transfer direct probe: {direct_probe_bytes / 1e6:.1f} MB")
+
     direct_probe = None
     extra_direct_probes: list[DirectProbe] = []
     binds = parse_bind_addresses()
@@ -565,7 +575,9 @@ async def _download_ranged(
     if binds and mode != "helpers":
         for addr in binds:
             async with make_async_client(local_address=addr) as bound:
-                p = await probe_direct(bound, source.final_url, source.size, probe_bytes)
+                p = await probe_direct(
+                    bound, source.final_url, source.size, direct_probe_bytes
+                )
             if p.ok:
                 extra_direct_probes.append(
                     DirectProbe(
@@ -592,7 +604,9 @@ async def _download_ranged(
     # helpers. In --mode direct we aren't considering helpers at all, so
     # the probe is ~1-2s of pure overhead on high-RTT links. Skip it.
     elif mode not in {"helpers", "direct"}:
-        direct_probe = await probe_direct(probe, source.final_url, source.size, probe_bytes)
+        direct_probe = await probe_direct(
+            probe, source.final_url, source.size, direct_probe_bytes
+        )
         if direct_probe.ok:
             extra = (
                 f"; {direct_probe.first_byte_ms:.0f} ms first byte"
@@ -821,6 +835,22 @@ async def download(
             peer_registry=peer_registry,
             write_receipt=write_receipt,
         )
+
+
+def _direct_probe_bytes_for_size(size: int, requested: int) -> int:
+    """Use a larger direct probe when startup dominates tiny samples.
+
+    A 256 KiB range can badly under-measure high-RTT direct paths on multi-GB
+    files because it mostly observes TCP slow start. The larger probe is still
+    cheap relative to the transfer and only applies to the direct path; remote
+    helper probes stay small so a weak helper cannot add minutes of setup.
+    """
+    requested = max(1, requested)
+    if size >= HUGE_DIRECT_PROBE_THRESHOLD:
+        return max(requested, HUGE_DIRECT_PROBE_BYTES)
+    if size >= LARGE_DIRECT_PROBE_THRESHOLD:
+        return max(requested, LARGE_DIRECT_PROBE_BYTES)
+    return requested
 
 
 def _print_plan(

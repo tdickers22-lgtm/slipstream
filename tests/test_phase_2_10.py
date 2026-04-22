@@ -62,6 +62,21 @@ def test_still_picks_hybrid_when_direct_dominates(tmp_path: Path) -> None:
     assert LaneKind.DIRECT in kinds
 
 
+def test_keeps_fast_direct_when_relays_do_not_outweigh_it(tmp_path: Path) -> None:
+    """A strong direct path should not be replaced by a merely comparable relay pool."""
+    priors = PriorsStore(path=tmp_path / "priors.json")
+    direct = _direct(mbps=100.0)
+    helpers = [
+        _helper("https://h1.example", mbps=55.0),
+        _helper("https://h2.example", mbps=31.0),
+        _helper("https://h3.example", mbps=23.0),
+    ]
+
+    result = planner_plan(_intent(3_405_469_696), direct, helpers, priors=priors)
+
+    assert [lane.kind for lane in result.chosen.plan.lanes] == [LaneKind.DIRECT]
+
+
 def test_no_swap_when_no_helpers_available(tmp_path: Path) -> None:
     priors = PriorsStore(path=tmp_path / "priors.json")
     direct = _direct(mbps=50.0)

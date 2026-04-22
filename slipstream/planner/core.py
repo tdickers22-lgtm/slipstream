@@ -80,6 +80,10 @@ SLOW_RELAY_DROP_FACTOR = 0.03
 # substantially higher than a small TCP-slow-start-dominated probe, trust
 # them, discounted slightly for variance.
 PRIOR_DISCOUNT = 0.8
+# Relays need a meaningful aggregate advantage before the planner gives up a
+# strong direct lane. Without this guard, weak relay pools can look attractive
+# on paper because the estimator cannot know the client's real downlink cap.
+RELAY_ADVANTAGE_OVER_DIRECT_FACTOR = 1.25
 
 
 @dataclass
@@ -453,8 +457,9 @@ def _select(
     A hybrid plan must beat direct-only by ``min_expected_improvement`` to be
     worth the extra coordination cost.
 
-    Phase 2.10: if a helpers-only plan is within ~30% of the best
-    hybrid-with-direct plan's estimate, prefer helpers-only. The
+    Phase 2.10: if a helpers-only plan is close enough to the best
+    hybrid-with-direct plan's estimate, prefer helpers-only when relays also
+    have a real aggregate throughput advantage over direct. The
     steady-state estimator over-counts direct's contribution when it
     shares the client downlink with helpers: direct's TCP slow-start
     competes with the helpers' warm, keep-alive'd connections and direct
@@ -475,6 +480,15 @@ def _select(
     best = ranked[0]
     if direct is None:
         return best
+
+    direct_only = next(
+        (
+            e
+            for e in estimates
+            if e.plan.lanes and all(lane.kind == LaneKind.DIRECT for lane in e.plan.lanes)
+        ),
+        None,
+    )
 
     # Swap hybrid-with-direct for the BEST helpers-only candidate when they
     # are close in the estimator, to avoid direct-straggle in practice.
@@ -502,21 +516,42 @@ def _select(
             best_has_direct
             and selection_score(best) > 5.0
             and selection_score(helpers_only) <= selection_score(best) * 2.0
+            and _relay_mbps(helpers_only) >= (
+                _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+            )
         ):
             best = helpers_only
 
-    direct_only = next(
-        (
-            e
-            for e in estimates
-            if e.plan.lanes and all(lane.kind == LaneKind.DIRECT for lane in e.plan.lanes)
-        ),
-        None,
-    )
     if direct_only is None:
         return best
+
+    if (
+        best is not direct_only
+        and _relay_mbps(best) > 0
+        and _relay_mbps(best)
+        < _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+    ):
+        return direct_only
 
     threshold = selection_score(direct_only) * (1 - cfg.min_expected_improvement)
     if best is direct_only or selection_score(best) <= threshold:
         return best
     return direct_only
+
+
+def _direct_mbps(estimate: PlanEstimate | None) -> float:
+    if estimate is None:
+        return 0.0
+    return sum(
+        lane.throughput_mbps or 0.0
+        for lane in estimate.plan.lanes
+        if lane.kind == LaneKind.DIRECT
+    )
+
+
+def _relay_mbps(estimate: PlanEstimate) -> float:
+    return sum(
+        lane.throughput_mbps or 0.0
+        for lane in estimate.plan.lanes
+        if lane.kind in (LaneKind.REMOTE_HELPER, LaneKind.LOCAL_PEER, LaneKind.CACHE)
+    )
