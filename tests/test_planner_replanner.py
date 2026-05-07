@@ -82,6 +82,26 @@ def test_zero_chunk_lane_gets_first_chunk_grace() -> None:
     assert "slow" in r.decide().retired
 
 
+def test_zero_byte_heartbeat_does_not_count_as_completed_chunk() -> None:
+    r = LiveReplanner(
+        ReplannerConfig(
+            observe_seconds=0.0,
+            min_chunks_per_lane=1,
+            chunk_size_bytes=16 * MIB,
+            zero_chunk_grace_floor_s=12.0,
+        )
+    )
+    fast = _lane("fast", mbps=60.0, rtt_ms=100.0)
+    slow = _lane("slow", mbps=20.0, rtt_ms=1000.0)
+    r.register(fast)
+    r.register(slow)
+    r.record_chunk(fast, 16 * MIB, 3.0)
+    r.record_chunk(slow, 0, 0.0)
+
+    r._started_at = time.monotonic() - 5.0
+    assert not r.should_replan()
+
+
 def test_keeps_at_least_one_lane() -> None:
     r = LiveReplanner(ReplannerConfig(observe_seconds=0.0, min_chunks_per_lane=1, retire_floor_mbps=1_000_000.0))
     fast = _lane("fast")

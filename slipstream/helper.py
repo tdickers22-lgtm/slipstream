@@ -13,6 +13,7 @@ import logging
 import os
 import socket
 import time
+from contextlib import asynccontextmanager
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Optional
@@ -31,8 +32,6 @@ from .peers.discovery import serve_peer_advertisements
 from .peers.mdns import register_peer_service
 
 log = logging.getLogger("slipstream.helper")
-
-app = FastAPI(title="Slipstream Helper", version="0.1.0")
 
 SHARED_SECRET = os.environ.get("SLIPSTREAM_SECRET", "")
 ALLOW_PRIVATE_TARGETS = os.environ.get("SLIPSTREAM_ALLOW_PRIVATE_TARGETS", "").lower() in {
@@ -71,11 +70,14 @@ CACHE_SIGNED_URLS = os.environ.get("SLIPSTREAM_CACHE_SIGNED_URLS", "").lower() i
     "true",
     "yes",
 }
-CACHE_VERIFY_HITS = os.environ.get("SLIPSTREAM_CACHE_VERIFY_HITS", "1").lower() not in {
-    "0",
-    "false",
-    "no",
+CACHE_VERIFY_HITS = os.environ.get("SLIPSTREAM_CACHE_VERIFY_HITS", "").lower() in {
+    "1",
+    "true",
+    "yes",
 }
+CACHE_UNVALIDATED_PUBLIC = os.environ.get(
+    "SLIPSTREAM_CACHE_UNVALIDATED_PUBLIC", ""
+).lower() in {"1", "true", "yes"}
 PEER_ADVERTISE = os.environ.get("SLIPSTREAM_PEER_ADVERTISE", "").lower() in {
     "1",
     "true",
@@ -87,7 +89,6 @@ _DISCOVERY_TRANSPORT: asyncio.DatagramTransport | None = None
 _MDNS_PAIR: tuple[object, object] | None = None
 
 
-@app.on_event("startup")
 async def _start_peer_advertisement() -> None:
     """Optionally advertise this helper to same-LAN daemon discovery."""
     global _DISCOVERY_TRANSPORT, _MDNS_PAIR
@@ -118,7 +119,6 @@ async def _start_peer_advertisement() -> None:
             log.info("registered mDNS service _slipstream._tcp for LAN discovery")
 
 
-@app.on_event("shutdown")
 async def _stop_peer_advertisement() -> None:
     global _DISCOVERY_TRANSPORT, _MDNS_PAIR
     if _DISCOVERY_TRANSPORT is not None:
@@ -135,6 +135,18 @@ async def _stop_peer_advertisement() -> None:
         except Exception:  # noqa: BLE001
             pass
         _MDNS_PAIR = None
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI):
+    await _start_peer_advertisement()
+    try:
+        yield
+    finally:
+        await _stop_peer_advertisement()
+
+
+app = FastAPI(title="Slipstream Helper", version="0.1.0", lifespan=_lifespan)
 
 
 def _advertised_helper_url() -> str:
@@ -219,8 +231,10 @@ def _is_cacheable(url: str, headers: httpx.Headers) -> bool:
     if "set-cookie" in headers:
         return False
     has_validator = bool(headers.get("etag") or headers.get("last-modified"))
-    explicitly_public = "public" in cc or "immutable" in cc
-    return explicitly_public or has_validator
+    if has_validator or "immutable" in cc:
+        return True
+    explicitly_public = "public" in cc
+    return CACHE_UNVALIDATED_PUBLIC and explicitly_public
 
 
 def _metadata_is_fresh(meta: dict) -> bool:
@@ -235,7 +249,14 @@ def _file_sha256(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def _cached_entry(url: str, start: int, end: int) -> tuple[Path, dict] | None:
+def _cached_entry(
+    url: str,
+    start: int,
+    end: int,
+    *,
+    etag: str | None = None,
+    last_modified: str | None = None,
+) -> tuple[Path, dict] | None:
     data_path, meta_path = _cache_paths(url, start, end)
     if not data_path.exists() or not meta_path.exists():
         return None
@@ -258,6 +279,10 @@ def _cached_entry(url: str, start: int, end: int) -> tuple[Path, dict] | None:
         or not _metadata_is_fresh(meta)
         or data_size != expected
     ):
+        return None
+    if etag and meta.get("etag") != etag:
+        return None
+    if last_modified and meta.get("last_modified") != last_modified:
         return None
     if CACHE_VERIFY_HITS and meta.get("sha256") != _file_sha256(data_path):
         data_path.unlink(missing_ok=True)
@@ -536,13 +561,15 @@ async def cache_status(
     url: str = Query(..., description="absolute source URL"),
     start: int = Query(..., ge=0),
     end: int = Query(..., ge=0),
+    etag: str | None = Query(None),
+    last_modified: str | None = Query(None),
     authorization: Optional[str] = Header(None),
 ):
     _require_auth(authorization)
     if end < start:
         raise HTTPException(400, "end must be >= start")
     await _validate_url(url)
-    entry = _cached_entry(url, start, end)
+    entry = _cached_entry(url, start, end, etag=etag, last_modified=last_modified)
     if not entry:
         return {"hit": False}
     _, meta = entry
@@ -742,6 +769,8 @@ async def fetch(
     url: str = Query(..., description="absolute source URL"),
     start: int = Query(..., ge=0),
     end: int = Query(..., ge=0),
+    etag: str | None = Query(None),
+    last_modified: str | None = Query(None),
     authorization: Optional[str] = Header(None),
     x_slipstream_client_pub: Optional[str] = Header(None),
 ):
@@ -757,7 +786,7 @@ async def fetch(
     if x_slipstream_client_pub:
         aes_key = _relay_aes_key_from_client_pub(x_slipstream_client_pub.strip())
 
-    cached = _cached_entry(url, start, end)
+    cached = _cached_entry(url, start, end, etag=etag, last_modified=last_modified)
     if cached:
         data_path, _ = cached
         if aes_key:

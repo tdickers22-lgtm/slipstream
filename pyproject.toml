@@ -26,7 +26,7 @@ slipstream-agent = "slipstream.agent.app:main"
 agent = ["rumps>=0.4"]
 lan = ["zeroconf>=0.132"]
 relay = ["cryptography>=42"]
-dev = ["pytest>=8", "cryptography>=42"]
+dev = ["pytest>=8", "cryptography>=42", "ruff>=0.15"]
 
 [build-system]
 requires = ["setuptools>=68"]

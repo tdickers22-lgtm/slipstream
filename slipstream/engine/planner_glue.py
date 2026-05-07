@@ -60,6 +60,7 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                 Lane(
                     kind="direct",
                     label=cap.label,
+                    auth_secret=cap.auth_secret,
                     probe_mbps=cap.throughput_mbps or 0.0,
                     score=0.0,
                     region=cap.tags[0] if cap.tags else None,
@@ -72,6 +73,7 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                     kind="helper",
                     label=cap.label,
                     helper_url=cap.endpoint,
+                    auth_secret=cap.auth_secret,
                     probe_mbps=cap.throughput_mbps or 0.0,
                     score=0.0,
                     region=cap.tags[0] if cap.tags else None,
@@ -83,6 +85,7 @@ def plan_to_engine_lanes(plan: PlanCandidate) -> list[Lane]:
                     kind="peer",
                     label=cap.label,
                     helper_url=cap.endpoint,
+                    auth_secret=cap.auth_secret,
                     probe_mbps=cap.throughput_mbps or 0.0,
                     score=0.0,
                     region=cap.tags[0] if cap.tags else None,
@@ -222,7 +225,6 @@ async def live_replan_task(
         for engine_lane, cap in zip(engine_lanes, plan_lanes):
             if not engine_lane.active or engine_lane.standby:
                 continue
-            replanner.record_chunk(cap, 0, 0.0)
             state = next(
                 (s for s in replanner.active_lanes() if s.lane.label == cap.label), None
             )

@@ -172,6 +172,7 @@ async def probe_upload_helper(
         probe_bytes=expected,
         score=helper_score(effective_mbps, score_rtt, expected),
         region=region,
+        auth_secret=secret or None,
     )
 
 

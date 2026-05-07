@@ -24,6 +24,7 @@ def test_to_helper_probe_projects_effective() -> None:
         leg_a_rtt_ms=30.0, leg_b_rtt_ms=2.0,
         name="laptop",
         probe_bytes=4096,
+        auth_secret="peer-secret",
     )
     helper = probe.to_helper_probe()
     assert helper.ok
@@ -31,6 +32,7 @@ def test_to_helper_probe_projects_effective() -> None:
     assert helper.origin_probe_mbps == 80.0
     assert helper.probe_bytes == 4096
     assert helper.region == "laptop"
+    assert helper.auth_secret == "peer-secret"
 
 
 def test_to_helper_probe_preserves_failure() -> None:

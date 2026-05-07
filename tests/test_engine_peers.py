@@ -22,19 +22,41 @@ def test_plan_to_engine_lanes_includes_peer_kind() -> None:
             LaneCapability(
                 kind=LaneKind.LOCAL_PEER, label="peer:laptop",
                 endpoint="http://127.0.0.1:8001", throughput_mbps=200,
+                auth_secret="peer-secret",
             ),
         )
     )
     lanes = plan_to_engine_lanes(plan)
     assert [lane.kind for lane in lanes] == ["direct", "peer"]
     assert lanes[1].helper_url == "http://127.0.0.1:8001"
+    assert lanes[1].auth_secret == "peer-secret"
 
 
 def test_lane_request_for_peer_uses_fetch_endpoint() -> None:
-    peer = Lane(kind="peer", label="peer:laptop", helper_url="http://127.0.0.1:8001")
-    url, params, headers, require_206 = _lane_request(peer, "https://origin/x", 0, 1023, secret="")
+    peer = Lane(
+        kind="peer",
+        label="peer:laptop",
+        helper_url="http://127.0.0.1:8001",
+        auth_secret="peer-secret",
+    )
+    url, params, headers, require_206 = _lane_request(
+        peer,
+        "https://origin/x",
+        0,
+        1023,
+        secret="global-secret",
+        source_etag='"v1"',
+        source_last_modified="Wed, 22 Apr 2026 00:00:00 GMT",
+    )
     assert url.endswith("/fetch")
-    assert params == {"url": "https://origin/x", "start": 0, "end": 1023}
+    assert params == {
+        "url": "https://origin/x",
+        "start": 0,
+        "end": 1023,
+        "etag": '"v1"',
+        "last_modified": "Wed, 22 Apr 2026 00:00:00 GMT",
+    }
+    assert headers == {"Authorization": "Bearer peer-secret"}
     assert require_206 is False
 
 

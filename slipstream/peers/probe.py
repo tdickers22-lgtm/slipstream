@@ -36,6 +36,7 @@ class TwoLegProbe:
     name: str | None = None
     probe_bytes: int = 0
     error: str | None = None
+    auth_secret: str | None = None
 
     @property
     def effective_mbps(self) -> float:
@@ -59,6 +60,7 @@ class TwoLegProbe:
             score=helper_score(self.effective_mbps, rtt_ms, 100 * 1024 * 1024),
             region=self.name or "lan-peer",
             error=self.error,
+            auth_secret=self.auth_secret,
         )
 
 
@@ -96,6 +98,7 @@ async def probe_peer(
         name=cred.name or helper_label(cred.url),
         probe_bytes=expected,
         error=err,
+        auth_secret=cred.secret or None,
     )
 
 

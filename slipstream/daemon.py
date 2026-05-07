@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import time
@@ -12,13 +13,23 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from .client import DEFAULT_PROBE_BYTES, download, safe_filename, upload_file
+from .dashboard import dashboard_html
+from .manifests.download import manifest_path_for
+from .manifests.upload import upload_manifest_path_for
 from .peers.auth import DEFAULT_PATH as PEERS_FILE
 from .peers.auth import PeerCredential, load_credentials, save_credentials
 from .peers.discovery import advertisement_to_json, discover_peers
 from .peers.registry import PeerRegistry
+from .product import (
+    DEFAULT_PRODUCT_MODEL,
+    PRODUCT_MODELS,
+    product_models_payload,
+    resolve_download_options,
+)
 
 DEFAULT_DOWNLOAD_DIR = Path(os.environ.get("SLIPSTREAM_DOWNLOAD_DIR", "~/Downloads")).expanduser()
 
@@ -30,9 +41,11 @@ class DownloadRequest(BaseModel):
     output: str | None = None
     force: bool = False
     mode: str = "auto"
+    product_model: str = DEFAULT_PRODUCT_MODEL
     max_helpers: int = 0
     chunk_size: int | None = None
     probe_bytes: int = DEFAULT_PROBE_BYTES
+    probe_helpers: bool = False
     planner: bool = True  # v2 completion-time planner (set false for legacy v1)
     receipt: bool = False
 
@@ -95,23 +108,111 @@ def _output_path(req: DownloadRequest) -> Path:
     return path
 
 
+def _job_payload(job: DownloadJob) -> dict:
+    payload = asdict(job)
+    payload["progress"] = _job_progress(job)
+    if job.finished_at is not None:
+        payload["duration_s"] = max(0.0, job.finished_at - job.started_at)
+    else:
+        payload["duration_s"] = max(0.0, time.time() - job.started_at)
+    return payload
+
+
+def _job_progress(job: DownloadJob) -> dict:
+    manifest_path = _manifest_path_for_job(job)
+    if manifest_path is not None:
+        progress = _manifest_progress(manifest_path)
+        if progress is not None:
+            return progress
+
+    fallback_size = _fallback_size(job)
+    done_bytes = fallback_size if job.status == "done" else 0
+    percent = 1.0 if job.status == "done" and fallback_size > 0 else 0.0
+    return {
+        "bytes_done": done_bytes,
+        "bytes_total": fallback_size,
+        "percent": percent,
+        "chunks_done": None,
+        "chunks_total": None,
+        "manifest": str(manifest_path) if manifest_path else None,
+    }
+
+
+def _manifest_path_for_job(job: DownloadJob) -> Path | None:
+    if job.operation == "download":
+        return manifest_path_for(Path(job.output))
+    if job.operation == "upload":
+        return upload_manifest_path_for(Path(job.output), job.url)
+    return None
+
+
+def _manifest_progress(path: Path) -> dict | None:
+    if not path.exists():
+        return None
+    try:
+        manifest = json.loads(path.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
+    chunks = manifest.get("chunks")
+    if not isinstance(chunks, list):
+        return None
+    done_bytes = 0
+    done_chunks = 0
+    for item in chunks:
+        if not isinstance(item, dict) or item.get("status") != "done":
+            continue
+        try:
+            done_bytes += int(item["end"]) - int(item["start"]) + 1
+            done_chunks += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    try:
+        total = int(manifest.get("size") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    percent = (done_bytes / total) if total > 0 else 0.0
+    return {
+        "bytes_done": done_bytes,
+        "bytes_total": total,
+        "percent": max(0.0, min(1.0, percent)),
+        "chunks_done": done_chunks,
+        "chunks_total": len(chunks),
+        "manifest": str(path),
+    }
+
+
+def _fallback_size(job: DownloadJob) -> int:
+    path = Path(job.output)
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 async def _run_job(job: DownloadJob, req: DownloadRequest) -> None:
     try:
+        options = resolve_download_options(
+            product_model=req.product_model,
+            requested_mode=req.mode,
+            requested_planner=req.planner,
+            requested_max_helpers=req.max_helpers,
+            requested_probe_helpers=req.probe_helpers,
+        )
         rc = await download(
             req.url,
             Path(job.output),
             os.environ.get("SLIPSTREAM_COORDINATOR", "http://localhost:8000"),
             os.environ.get("SLIPSTREAM_SECRET", ""),
             req.force,
-            req.mode,
+            options.mode,
             True,
-            req.max_helpers,
+            options.max_helpers,
             req.chunk_size,
             req.probe_bytes,
             False,
-            False,
+            options.force_probe,
             5,
-            use_planner=req.planner,
+            use_planner=options.planner,
             write_receipt=req.receipt,
             peer_registry=PeerRegistry.from_defaults(),
         )
@@ -179,9 +280,29 @@ async def health():
     return {"status": "ok", "download_dir": str(DEFAULT_DOWNLOAD_DIR), "jobs": len(jobs)}
 
 
+@app.get("/", response_class=HTMLResponse)
+async def dashboard():
+    return HTMLResponse(dashboard_html())
+
+
+@app.get("/ui", response_class=HTMLResponse)
+async def dashboard_alias():
+    return HTMLResponse(dashboard_html())
+
+
+@app.get("/models")
+async def list_product_models():
+    return {"default": DEFAULT_PRODUCT_MODEL, "models": product_models_payload()}
+
+
 @app.get("/downloads")
 async def list_downloads():
-    return {"downloads": [asdict(job) for job in jobs.values()]}
+    return {"downloads": [_job_payload(job) for job in jobs.values()]}
+
+
+@app.get("/jobs")
+async def list_jobs():
+    return {"jobs": [_job_payload(job) for job in jobs.values()]}
 
 
 @app.get("/downloads/{job_id}")
@@ -189,7 +310,12 @@ async def get_download(job_id: str):
     job = jobs.get(job_id)
     if not job:
         raise HTTPException(404, "unknown download job")
-    return asdict(job)
+    return _job_payload(job)
+
+
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    return await get_download(job_id)
 
 
 @app.post("/downloads/{job_id}/cancel")
@@ -208,7 +334,7 @@ async def resume_download(job_id: str):
     if not job:
         raise HTTPException(404, "unknown download job")
     if job.status != "paused":
-        return asdict(job)
+        return _job_payload(job)
     request_payload = {**job.request, "force": False}
     job.status = "running"
     job.started_at = time.time()
@@ -223,7 +349,7 @@ async def resume_download(job_id: str):
         job_tasks[job_id] = asyncio.create_task(_run_upload_job(job, req))
     else:
         raise HTTPException(400, "unknown job operation")
-    return asdict(job)
+    return _job_payload(job)
 
 
 def _stop_job(job_id: str, *, final_status: str) -> dict:
@@ -231,17 +357,17 @@ def _stop_job(job_id: str, *, final_status: str) -> dict:
     if not job:
         raise HTTPException(404, "unknown download job")
     if job.status != "running":
-        return asdict(job)
+        return _job_payload(job)
     task = job_tasks.get(job_id)
     if task is None:
         job.status = final_status
         job.return_code = 130 if final_status == "cancelled" else None
         job.error = final_status
         job.finished_at = time.time()
-        return asdict(job)
+        return _job_payload(job)
     job.status = "pausing" if final_status == "paused" else "cancelling"
     task.cancel()
-    return asdict(job)
+    return _job_payload(job)
 
 
 @app.post("/downloads")
@@ -251,6 +377,8 @@ async def create_download(req: DownloadRequest):
         raise HTTPException(400, "url must be absolute http(s)")
     if req.mode not in {"auto", "direct", "hybrid", "helpers"}:
         raise HTTPException(400, "mode must be auto, direct, hybrid, or helpers")
+    if req.product_model.strip().lower() not in PRODUCT_MODELS:
+        raise HTTPException(400, "unknown product_model")
 
     output = _output_path(req)
     job_id = secrets.token_urlsafe(12)
@@ -265,7 +393,7 @@ async def create_download(req: DownloadRequest):
     )
     jobs[job_id] = job
     job_tasks[job_id] = asyncio.create_task(_run_job(job, req))
-    return asdict(job)
+    return _job_payload(job)
 
 
 @app.post("/uploads")
@@ -293,7 +421,7 @@ async def create_upload(req: UploadRequest):
     )
     jobs[job_id] = job
     job_tasks[job_id] = asyncio.create_task(_run_upload_job(job, req))
-    return asdict(job)
+    return _job_payload(job)
 
 
 @app.get("/peers")

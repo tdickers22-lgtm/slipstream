@@ -37,6 +37,7 @@ def test_plan_to_engine_lanes_preserves_kind_and_endpoint() -> None:
                 label="h1",
                 endpoint="https://h1.example",
                 throughput_mbps=200,
+                auth_secret="helper-secret",
             ),
         )
     )
@@ -44,6 +45,7 @@ def test_plan_to_engine_lanes_preserves_kind_and_endpoint() -> None:
     assert [lane.kind for lane in lanes] == ["direct", "helper"]
     assert lanes[1].helper_url == "https://h1.example"
     assert lanes[1].probe_mbps == 200
+    assert lanes[1].auth_secret == "helper-secret"
 
 
 def test_build_device_context_populates_basic_fields() -> None:

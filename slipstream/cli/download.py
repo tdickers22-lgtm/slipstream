@@ -18,6 +18,7 @@ from ..constants import (
 from ..engine.download import download
 from ..manifests.download import part_path_for
 from ..peers import PeerRegistry
+from ..product import DEFAULT_PRODUCT_MODEL, PRODUCT_MODELS, resolve_download_options
 from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size, safe_filename
 from .jobs import jobs_cli_main
@@ -48,6 +49,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--mode", choices=("auto", "direct", "hybrid", "helpers"), default="auto",
         help="lane selection mode (default: auto)",
+    )
+    p.add_argument(
+        "--product-model",
+        choices=tuple(PRODUCT_MODELS),
+        default=DEFAULT_PRODUCT_MODEL,
+        help=(
+            "download preset for auto mode: "
+            + ", ".join(PRODUCT_MODELS)
+            + f" (default: {DEFAULT_PRODUCT_MODEL})"
+        ),
     )
     p.add_argument("--no-resume", action="store_true", help="ignore any existing .part manifest and restart the partial download")
     p.add_argument(
@@ -131,13 +142,20 @@ def main() -> None:
         use_planner = True
     else:
         use_planner = planner_enabled_from_env()
+    options = resolve_download_options(
+        product_model=args.product_model,
+        requested_mode=args.mode,
+        requested_planner=use_planner,
+        requested_max_helpers=args.max_helpers,
+        requested_probe_helpers=args.probe_helpers,
+    )
     try:
         rc = asyncio.run(
             download(
-                args.url, output, args.coordinator, args.secret, args.force, args.mode,
-                not args.no_resume, args.max_helpers, args.chunk_size, args.probe_bytes,
-                args.no_helper_probe, args.probe_helpers, args.chunk_attempts,
-                use_planner=use_planner,
+                args.url, output, args.coordinator, args.secret, args.force, options.mode,
+                not args.no_resume, options.max_helpers, args.chunk_size, args.probe_bytes,
+                args.no_helper_probe, options.force_probe, args.chunk_attempts,
+                use_planner=options.planner,
                 peer_registry=registry if registry else None,
                 write_receipt=args.receipt,
             )

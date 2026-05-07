@@ -7,18 +7,23 @@ chunks into files under SLIPSTREAM_RECEIVER_DIR.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 STREAM_CHUNK_SIZE = 64 * 1024
 ROOT = Path(os.environ.get("SLIPSTREAM_RECEIVER_DIR", "/tmp/slipstream-receiver")).expanduser()
 CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$")
+_UPLOAD_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Path, asyncio.Lock]] = (
+    WeakKeyDictionary()
+)
 
 app = FastAPI(title="Slipstream Receiver", version="0.1.0")
 
@@ -45,6 +50,102 @@ def _merge_ranges(ranges: list[list[int]], new_range: list[int]) -> list[list[in
 
 def _is_complete(ranges: list[list[int]], size: int) -> bool:
     return len(ranges) == 1 and ranges[0] == [0, size - 1]
+
+
+def _upload_lock_for(path: Path) -> asyncio.Lock:
+    """Return a per-event-loop async lock for one receiver output path."""
+    loop = asyncio.get_running_loop()
+    locks = _UPLOAD_LOCKS.get(loop)
+    if locks is None:
+        locks = {}
+        _UPLOAD_LOCKS[loop] = locks
+    key = path.resolve()
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
+
+
+def _chunk_staging_path(path: Path, start: int, end: int) -> Path:
+    return path.with_name(f"{path.name}.{start}-{end}.{os.getpid()}.{time.time_ns()}.chunk.tmp")
+
+
+def _read_meta(meta_path: Path) -> dict:
+    try:
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _meta_ranges(meta: dict) -> list[list[int]]:
+    raw_ranges = meta.get("ranges", [])
+    if not isinstance(raw_ranges, list):
+        return []
+    ranges: list[list[int]] = []
+    for item in raw_ranges:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        try:
+            start, end = int(item[0]), int(item[1])
+        except (TypeError, ValueError):
+            continue
+        if start <= end:
+            ranges.append([start, end])
+    return ranges
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+    tmp.replace(path)
+
+
+def _commit_verified_chunk(
+    *,
+    staged_path: Path,
+    part_path: Path,
+    meta_path: Path,
+    final_path: Path,
+    start: int,
+    end: int,
+    size: int,
+) -> str:
+    if not part_path.exists():
+        with open(part_path, "wb") as f:
+            f.truncate(size)
+    elif part_path.stat().st_size != size:
+        with open(part_path, "r+b") as f:
+            f.truncate(size)
+
+    fd = os.open(part_path, os.O_WRONLY)
+    pos = start
+    try:
+        with open(staged_path, "rb") as f:
+            while True:
+                data = f.read(STREAM_CHUNK_SIZE)
+                if not data:
+                    break
+                os.pwrite(fd, data, pos)
+                pos += len(data)
+    finally:
+        os.close(fd)
+
+    meta = _read_meta(meta_path)
+    ranges = _merge_ranges(_meta_ranges(meta), [start, end])
+    meta = {
+        "size": size,
+        "ranges": ranges,
+        "updated_at": time.time(),
+    }
+    _atomic_write_json(meta_path, meta)
+
+    if _is_complete(ranges, size):
+        part_path.replace(final_path)
+        meta_path.unlink(missing_ok=True)
+        return "complete"
+    return "partial"
 
 
 @app.get("/health")
@@ -126,52 +227,40 @@ async def put_upload(
 
     part = path.with_name(path.name + ".part")
     meta_path = path.with_name(path.name + ".part.json")
-    if not part.exists():
-        with open(part, "wb") as f:
-            f.truncate(size)
-    elif part.stat().st_size != size:
-        with open(part, "r+b") as f:
-            f.truncate(size)
-
-    fd = os.open(part, os.O_WRONLY)
+    staged = _chunk_staging_path(path, start, end)
     received = 0
-    pos = start
+    status = "partial"
     try:
-        async for chunk in request.stream():
-            if not chunk:
-                continue
-            if received + len(chunk) > expected:
-                raise HTTPException(400, "upload body exceeded Content-Range")
-            os.pwrite(fd, chunk, pos)
-            hasher.update(chunk)
-            pos += len(chunk)
-            received += len(chunk)
+        with open(staged, "wb") as f:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                if received + len(chunk) > expected:
+                    raise HTTPException(400, "upload body exceeded Content-Range")
+                hasher.update(chunk)
+                f.write(chunk)
+                received += len(chunk)
+
+        if received != expected:
+            raise HTTPException(400, f"short upload: got {received} of {expected}")
+        digest = hasher.hexdigest()
+        if x_slipstream_chunk_sha256 and digest != x_slipstream_chunk_sha256:
+            raise HTTPException(400, "SHA-256 mismatch")
+
+        async with _upload_lock_for(path):
+            status = _commit_verified_chunk(
+                staged_path=staged,
+                part_path=part,
+                meta_path=meta_path,
+                final_path=path,
+                start=start,
+                end=end,
+                size=size,
+            )
     finally:
-        os.close(fd)
+        staged.unlink(missing_ok=True)
 
-    if received != expected:
-        raise HTTPException(400, f"short upload: got {received} of {expected}")
-    digest = hasher.hexdigest()
-    if x_slipstream_chunk_sha256 and digest != x_slipstream_chunk_sha256:
-        raise HTTPException(400, "SHA-256 mismatch")
-
-    try:
-        meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-    except json.JSONDecodeError:
-        meta = {}
-    ranges = _merge_ranges(meta.get("ranges", []), [start, end])
-    meta = {
-        "size": size,
-        "ranges": ranges,
-        "updated_at": time.time(),
-    }
-    meta_path.write_text(json.dumps(meta, indent=2, sort_keys=True))
-
-    if _is_complete(ranges, size):
-        part.replace(path)
-        meta_path.unlink(missing_ok=True)
-        return {"status": "complete", "bytes": received, "sha256": digest}
-    return {"status": "partial", "bytes": received, "sha256": digest}
+    return {"status": status, "bytes": received, "sha256": digest}
 
 
 def run() -> None:

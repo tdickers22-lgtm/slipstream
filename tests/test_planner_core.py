@@ -186,6 +186,23 @@ class TestPlannerChoice:
 
         assert result.chosen.plan.rationale == "hybrid: direct + top relays"
 
+    def test_medium_transfer_scores_low_latency_relay_subsets(self) -> None:
+        direct = DirectProbe(ok=True, probe_mbps=80.0, first_byte_ms=30.0, score=80.0)
+        helpers = [
+            _helper_probe("near", 200.0, rtt_ms=50.0),
+            _helper_probe("distant", 3.0, rtt_ms=2000.0),
+        ]
+        cfg = PlannerConfig(max_hybrid_helpers=2)
+
+        result = planner_plan(_intent(300 * MIB), direct, helpers, config=cfg)
+
+        rationales = {candidate.plan.rationale for candidate in result.candidates}
+        assert "hybrid: direct + top 1 relay" in rationales
+        assert "relays: top 2" in rationales
+        labels = [lane.label for lane in result.chosen.plan.lanes]
+        assert any("near" in label for label in labels)
+        assert not any("distant" in label for label in labels)
+
 
 class TestPlanUpload:
     def test_direct_mode_single_lane(self) -> None:

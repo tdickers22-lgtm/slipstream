@@ -10,6 +10,7 @@ The engine calls it after it has resolved the source and gathered probes.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from urllib.parse import urlparse
@@ -126,9 +127,21 @@ WEAK_RELAY_MAX_DIRECT_GAIN_SECONDS = 120.0
 class PlannerConfig:
     """Tunables for plan generation and selection."""
 
-    max_hybrid_helpers: int = 4
+    max_hybrid_helpers: int = 8
     min_expected_improvement: float = 0.05  # 5% threshold over direct-only
     objective: ObjectiveConfig | None = None
+
+    @classmethod
+    def from_environment(cls) -> "PlannerConfig":
+        """Return planner defaults with safe environment overrides."""
+        return cls(
+            max_hybrid_helpers=_env_int(
+                "SLIPSTREAM_PLANNER_MAX_HYBRID_HELPERS", cls.max_hybrid_helpers
+            ),
+            min_expected_improvement=_env_float(
+                "SLIPSTREAM_PLANNER_MIN_IMPROVEMENT", cls.min_expected_improvement
+            ),
+        )
 
 
 @dataclass
@@ -188,6 +201,7 @@ def helper_lane_from_probe(probe: HelperProbe) -> LaneCapability:
         rtt_ms=rtt_ms,
         trust_level=trust_level,
         tags=tags,
+        auth_secret=probe.auth_secret,
     )
 
 
@@ -204,6 +218,7 @@ def peer_lane_from_probe(probe: HelperProbe) -> LaneCapability:
         rtt_ms=probe.fetch_rtt_ms or probe.origin_rtt_ms,
         trust_level="peer",
         tags=tuple(tags),
+        auth_secret=probe.auth_secret,
     )
 
 
@@ -226,7 +241,7 @@ def plan(
     ``extra_direct_probes`` adds additional direct legs (e.g. multi-WAN socket
     binds); each becomes its own :class:`LaneKind.DIRECT` capability.
     """
-    cfg = config or PlannerConfig()
+    cfg = config or PlannerConfig.from_environment()
     directs: list[LaneCapability] = []
     for p in [direct_probe, *(extra_direct_probes or [])]:
         if p is None:
@@ -293,7 +308,7 @@ def plan_upload(
     """
     if intent.direction != Direction.UPLOAD:
         raise ValueError("plan_upload requires TransferIntent.direction == UPLOAD")
-    cfg = config or PlannerConfig()
+    cfg = config or PlannerConfig.from_environment()
     direct = direct_lane_from_probe(direct_probe)
     if direct is None:
         direct = LaneCapability(
@@ -386,6 +401,7 @@ def _apply_prior(
         setup_cost_s=lane.setup_cost_s,
         trust_level=lane.trust_level,
         tags=lane.tags,
+        auth_secret=lane.auth_secret,
         local_bind=lane.local_bind,
     )
 
@@ -518,8 +534,7 @@ def _generate_candidates(
         if directs:
             yield PlanCandidate(
                 lanes=direct_tuple,
-                rationale="direct mode"
-                + (" (multi-WAN)" if len(directs) > 1 else ""),
+                rationale="direct mode" + (" (multi-WAN)" if len(directs) > 1 else ""),
             )
         return
     if mode == "helpers":
@@ -549,35 +564,69 @@ def _generate_candidates(
         # bandwidth, never adds it. Exclude them from hybrid-with-direct
         # candidates. They remain available as peer-solo candidates for
         # cache-warm transfers.
-        best_hybrid = sorted(
-            (r for r in relays if "loopback" not in r.tags),
-            key=lambda r: r.throughput_mbps or 0.0,
-            reverse=True,
-        )[: cfg.max_hybrid_helpers]
+        max_hybrid_helpers = max(1, cfg.max_hybrid_helpers)
+        best_hybrid = _rank_relays_for_hybrid(
+            [r for r in relays if "loopback" not in r.tags],
+            size,
+        )[:max_hybrid_helpers]
         non_loopback_peers = [p for p in peers if "loopback" not in p.tags]
         if non_loopback_peers:
-            best_peer = max(non_loopback_peers, key=lambda p: p.throughput_mbps or 0.0)
+            best_peer = _rank_relays_for_hybrid(non_loopback_peers, size)[0]
             if best_peer not in best_hybrid:
                 best_hybrid = [
                     best_peer,
                     *[r for r in best_hybrid if r is not best_peer],
-                ][: cfg.max_hybrid_helpers]
+                ][:max_hybrid_helpers]
         if directs and best_hybrid:
             if horizon != "tiny":
-                yield PlanCandidate(
-                    lanes=(*directs, *best_hybrid),
-                    rationale="hybrid: direct + top relays",
-                )
-            if horizon == "large" and len(best_hybrid) >= 2:
-                yield PlanCandidate(
-                    lanes=(*directs, *best_hybrid[:2]),
-                    rationale="hybrid: direct + top 2 relays",
-                )
-        if best_hybrid:
+                for n in _subset_sizes(len(best_hybrid)):
+                    rationale = (
+                        "hybrid: direct + top relays"
+                        if n == len(best_hybrid)
+                        else f"hybrid: direct + top {n} relay{'s' if n != 1 else ''}"
+                    )
+                    yield PlanCandidate(
+                        lanes=(*directs, *best_hybrid[:n]),
+                        rationale=rationale,
+                    )
+        for n in _subset_sizes(len(best_hybrid), include_one=False):
             yield PlanCandidate(
-                lanes=tuple(best_hybrid),
-                rationale=f"relays: top {len(best_hybrid)}",
+                lanes=tuple(best_hybrid[:n]),
+                rationale=f"relays: top {n}",
             )
+
+
+def _rank_relays_for_hybrid(relays: list[LaneCapability], size: int) -> list[LaneCapability]:
+    """Order relays by useful rate while charging startup latency.
+
+    Throughput dominates large transfers; RTT gets more weight for tiny and
+    medium transfers where first-byte latency can erase a helper's bandwidth
+    advantage. Unknown-rate relays keep their coordinator order.
+    """
+    if not relays:
+        return []
+    if all((r.throughput_mbps or 0.0) <= 0.0 for r in relays):
+        return relays
+    horizon = horizon_for(size)
+    latency_scale = (
+        120.0 if horizon == "tiny" else (400.0 if horizon == "medium" else 1200.0)
+    )
+
+    def score(relay: LaneCapability) -> float:
+        mbps = relay.throughput_mbps or 0.0
+        rtt = relay.rtt_ms if relay.rtt_ms is not None else 1000.0
+        cache_bonus = 2.0 if relay.kind == LaneKind.CACHE else 1.0
+        return (mbps * cache_bonus) / (1.0 + (rtt / latency_scale))
+
+    return sorted(relays, key=score, reverse=True)
+
+
+def _subset_sizes(count: int, *, include_one: bool = True) -> list[int]:
+    """Candidate relay subset sizes to evaluate, bounded by planner config."""
+    start = 1 if include_one else 2
+    if count < start:
+        return []
+    return list(range(start, count + 1))
 
 
 def _select(
@@ -609,7 +658,7 @@ def _select(
             confidence=0.0,
         )
 
-    ranked = sorted(estimates, key=selection_score)
+    ranked = sorted(estimates, key=_plan_rank_key)
     best = ranked[0]
     if direct is None:
         return best
@@ -635,11 +684,11 @@ def _select(
                 for lane in e.plan.lanes
             )
         ),
-        key=selection_score,
+        key=_plan_rank_key,
         default=None,
     )
     if helpers_only is not None and best is not helpers_only:
-        best_has_direct = any(l.kind == LaneKind.DIRECT for l in best.plan.lanes)
+        best_has_direct = any(lane.kind == LaneKind.DIRECT for lane in best.plan.lanes)
         # Keep the RIKEN+Fly short-transfer behavior (hybrid estimated ~10s,
         # helpers-only ~16s, actual hybrid ~30s), but decay that bias for long
         # transfers where a 2x allowance can leave minutes on the table.
@@ -671,6 +720,16 @@ def _select(
     if best is direct_only or selection_score(best) <= threshold:
         return best
     return direct_only
+
+
+def _plan_rank_key(estimate: PlanEstimate) -> tuple[float, float, float, int]:
+    """Rank by completion score, then lower startup latency and complexity."""
+    return (
+        selection_score(estimate),
+        float(estimate.breakdown.get("start_s", 0.0)),
+        float(estimate.breakdown.get("energy_s", 0.0)),
+        len(estimate.plan.lanes),
+    )
 
 
 def _direct_mbps(estimate: PlanEstimate | None) -> float:
@@ -717,3 +776,27 @@ def _weak_relay_required_gain_s(direct_score_s: float) -> float:
             direct_score_s * WEAK_RELAY_DIRECT_GAIN_FRACTION,
         ),
     )
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return default
+    return max(1, min(32, parsed))
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return default
+    if parsed != parsed or parsed < 0:
+        return default
+    return min(0.5, parsed)

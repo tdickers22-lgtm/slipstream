@@ -90,6 +90,7 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                 self._transfers_menu,
                 None,
                 rumps.MenuItem("Open priors file", callback=self.on_open_priors),
+                rumps.MenuItem("Open dashboard", callback=self.on_open_dashboard),
                 rumps.MenuItem("Daemon API docs", callback=self.on_open_daemon),
                 rumps.MenuItem("Toggle planner", callback=self.on_toggle_planner),
             ]
@@ -202,6 +203,9 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
         def on_open_daemon(self, _sender: Any) -> None:
             subprocess.Popen(["open", f"{self.config.daemon_url}/docs"])
 
+        def on_open_dashboard(self, _sender: Any) -> None:
+            subprocess.Popen(["open", f"{self.config.daemon_url}/ui"])
+
         def on_discover_helpers(self, _sender: Any) -> None:
             try:
                 raw = self.client.discover_peers(timeout_s=2.0)
@@ -238,7 +242,10 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
         def _queue_download(self, url: str) -> None:
             try:
                 self.client.create_download(
-                    url, mode=self.config.default_mode, planner=self.config.use_planner
+                    url,
+                    mode=self.config.default_mode,
+                    planner=self.config.use_planner,
+                    product_model=self.config.default_product_model,
                 )
                 rumps.notification("Slipstream", "Download queued", url[:80])
             except DaemonUnreachable as e:

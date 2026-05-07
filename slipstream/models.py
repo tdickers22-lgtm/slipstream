@@ -54,6 +54,7 @@ class HelperProbe:
     cache_bytes: int = 0
     cache_sha256: str | None = None
     cache_content_identity: str | None = None
+    auth_secret: str | None = None
 
 
 @dataclass
@@ -77,6 +78,7 @@ class Lane:
     kind: str
     label: str
     helper_url: str | None = None
+    auth_secret: str | None = None
     #: Socket bind for this lane's HTTP client (multi-WAN direct legs only).
     local_bind: str | None = None
     probe_mbps: float = 0.0

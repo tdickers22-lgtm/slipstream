@@ -21,6 +21,8 @@ async def probe_helper(
     size: int,
     secret: str,
     probe_bytes: int,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
 ) -> HelperProbe:
     """Measure a helper's relay capability against ``source_url``.
 
@@ -43,7 +45,13 @@ async def probe_helper(
 
     expected = min(size, probe_bytes)
     cache_hit, cache_sha256, cache_content_identity = await _cache_probe(
-        client, helper, source_url, expected, auth
+        client,
+        helper,
+        source_url,
+        expected,
+        auth,
+        source_etag=source_etag,
+        source_last_modified=source_last_modified,
     )
     origin_probe_mbps, origin_rtt_ms, region = await _origin_probe(
         client, helper, source_url, expected, auth, region
@@ -169,14 +177,21 @@ async def _cache_probe(
     source_url: str,
     expected: int,
     auth: dict[str, str],
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """Ask whether the helper already has the first probe range cached."""
     if expected <= 0:
         return False, None, None
+    params: dict[str, int | str] = {"url": source_url, "start": 0, "end": expected - 1}
+    if source_etag:
+        params["etag"] = source_etag
+    if source_last_modified:
+        params["last_modified"] = source_last_modified
     try:
         r = await client.get(
             f"{helper.rstrip('/')}/cache",
-            params={"url": source_url, "start": 0, "end": expected - 1},
+            params=params,
             headers=auth,
             timeout=10.0,
         )
@@ -205,6 +220,8 @@ async def select_helpers(
     probe_bytes: int,
     skip_probe: bool,
     force_probe: bool,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
 ) -> list[HelperProbe]:
     """Decide which helpers to use for this destination, optionally probing."""
     selected_count = max_helpers if max_helpers > 0 else len(helpers)
@@ -221,7 +238,19 @@ async def select_helpers(
     plural = "s" if len(helpers) != 1 else ""
     print(f"probing {len(helpers)} helper{plural} against destination")
     probes = await asyncio.gather(
-        *[probe_helper(client, h, source_url, size, secret, probe_bytes) for h in helpers]
+        *[
+            probe_helper(
+                client,
+                h,
+                source_url,
+                size,
+                secret,
+                probe_bytes,
+                source_etag=source_etag,
+                source_last_modified=source_last_modified,
+            )
+            for h in helpers
+        ]
     )
     ok = [p for p in probes if p.ok]
     ok.sort(key=lambda p: p.score, reverse=True)

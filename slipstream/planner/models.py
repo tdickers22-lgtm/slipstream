@@ -69,6 +69,7 @@ class LaneCapability:
     setup_cost_s: float = 0.0
     trust_level: str = "unknown"
     tags: tuple[str, ...] = ()
+    auth_secret: str | None = None
     #: Local egress IP for a direct lane (multi-WAN); engine binds HTTP here.
     local_bind: str | None = None
 

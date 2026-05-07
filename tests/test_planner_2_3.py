@@ -193,7 +193,7 @@ class TestIntegration:
         )
         kinds = [lane.kind for lane in result.chosen.plan.lanes]
         assert kinds == [LaneKind.DIRECT], (
-            f"expected direct-only, got {[(l.kind, l.label) for l in result.chosen.plan.lanes]}"
+            f"expected direct-only, got {[(lane.kind, lane.label) for lane in result.chosen.plan.lanes]}"
         )
 
     def test_helpers_mode_still_includes_slow_relays(self, tmp_path: Path) -> None:

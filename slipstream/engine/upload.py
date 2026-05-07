@@ -192,9 +192,9 @@ def _upload_request(
     content_type: str,
     secret: str,
 ) -> tuple[str, list[tuple[str, str]], dict[str, str]]:
-    if lane.kind == "helper":
+    if lane.kind in ("helper", "peer"):
         if not lane.helper_url:
-            raise UploadError("helper lane has no helper URL")
+            raise UploadError(f"{lane.kind} lane has no helper URL")
         params: list[tuple[str, str]] = [
             ("url", target_url),
             ("start", str(chunk.start)),
@@ -203,7 +203,8 @@ def _upload_request(
             ("sha256", sha256),
             ("content_type", content_type),
         ]
-        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        lane_secret = lane.auth_secret if lane.auth_secret is not None else secret
+        headers = {"Authorization": f"Bearer {lane_secret}"} if lane_secret else {}
         if target_header_values:
             headers["X-Slipstream-Target-Headers"] = encode_header_values(target_header_values)
         return f"{lane.helper_url.rstrip('/')}/upload", params, headers

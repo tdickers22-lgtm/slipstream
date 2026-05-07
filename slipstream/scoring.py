@@ -30,6 +30,7 @@ def helper_probe_to_lane(probe: HelperProbe) -> Lane:
         kind="helper",
         label=helper_label(probe.url),
         helper_url=probe.url,
+        auth_secret=probe.auth_secret,
         probe_mbps=probe.probe_mbps,
         score=probe.score,
         region=probe.region,

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import time
+from pathlib import Path
 
 import httpx
 
+from slipstream import helper as helper_module
 from slipstream.models import HelperProbe
 from slipstream.planner.core import helper_lane_from_probe
 from slipstream.planner.models import LaneKind
@@ -79,3 +84,43 @@ def test_cache_probe_becomes_cache_lane() -> None:
     assert lane.kind == LaneKind.CACHE
     assert lane.trust_level == "helper-cache"
     assert "cache-hit" in lane.tags
+
+
+def test_cached_entry_rejects_validator_mismatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(helper_module, "CACHE_DIR", tmp_path)
+    url = "https://origin.example/file.bin"
+    payload = b"cached"
+    data_path, meta_path = helper_module._cache_paths(url, 0, len(payload) - 1)
+    data_path.parent.mkdir(parents=True)
+    data_path.write_bytes(payload)
+    meta_path.write_text(
+        json.dumps(
+            {
+                "url": url,
+                "start": 0,
+                "end": len(payload) - 1,
+                "size": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "etag": '"old"',
+                "last_modified": "Wed, 22 Apr 2026 00:00:00 GMT",
+                "expires_at": time.time() + 60,
+            }
+        )
+    )
+
+    assert helper_module._cached_entry(url, 0, len(payload) - 1, etag='"old"')
+    assert helper_module._cached_entry(url, 0, len(payload) - 1, etag='"new"') is None
+
+
+def test_cacheable_requires_validator_unless_opted_into_unvalidated_public(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(helper_module, "CACHE_UNVALIDATED_PUBLIC", False)
+    headers = httpx.Headers({"cache-control": "public, max-age=3600"})
+
+    assert not helper_module._is_cacheable("https://origin.example/file.bin", headers)
+
+    headers["etag"] = '"v1"'
+    assert helper_module._is_cacheable("https://origin.example/file.bin", headers)

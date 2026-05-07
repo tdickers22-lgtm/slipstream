@@ -48,14 +48,34 @@ def make_manifest(source: SourceInfo, chunk_size: int, chunks: list[RangeChunk])
 
 
 def manifest_is_compatible(manifest: dict, source: SourceInfo) -> bool:
-    """True when a stored manifest still matches ``source`` (url + size)."""
+    """True when a stored manifest still matches ``source``.
+
+    URL and size are necessary but not sufficient: a source can replace an
+    object with same-sized bytes at the same URL. When HTTP validators are
+    available, require them to match so resume cannot splice old completed
+    chunks into a new object.
+    """
     return (
         verify_manifest_signature(manifest)
         and manifest.get("version") == MANIFEST_VERSION
         and manifest.get("url") == source.final_url
         and manifest.get("size") == source.size
+        and _validators_match(manifest, source)
         and isinstance(manifest.get("chunks"), list)
     )
+
+
+def _validators_match(manifest: dict, source: SourceInfo) -> bool:
+    """Compare stored HTTP validators against the current source metadata."""
+    for field, current in (
+        ("etag", source.etag),
+        ("last_modified", source.last_modified),
+    ):
+        stored = manifest.get(field)
+        if stored or current:
+            if stored != current:
+                return False
+    return True
 
 
 def chunks_from_manifest(manifest: dict, only_pending: bool = False) -> list[RangeChunk]:

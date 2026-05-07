@@ -23,7 +23,7 @@ v2 replaces the v1 heuristic lane picker with a full completion-time planner and
 
 See `bench/phase2_real.sh` for a reproducible harness that exercises all four lane configurations end-to-end.
 
-**Blueprint checklist:** [docs/blueprint-coverage.md](docs/blueprint-coverage.md) is the **canonical** v2 theme checklist (every row Done or N/A, with code pointers). Treat [docs/slipstream-perfect-version-roadmap.pdf](docs/slipstream-perfect-version-roadmap.pdf) as a **snapshot** of the original essay; if they disagree, trust the markdown. **Risk-aware planning:** set `SLIPSTREAM_PLANNER_RISK_LAMBDA` (e.g. `0.15`) to rank plans by mean time plus λ·√Var(T) when probe noise is high (see `slipstream/planner/objective.py`).
+**Blueprint checklist:** [docs/blueprint-coverage.md](docs/blueprint-coverage.md) is the **canonical** v2 theme checklist (every row Done or N/A, with code pointers). Treat [docs/slipstream-perfect-version-roadmap.md](docs/slipstream-perfect-version-roadmap.md) as the original roadmap snapshot; if they disagree, trust the blueprint checklist. **Risk-aware planning:** set `SLIPSTREAM_PLANNER_RISK_LAMBDA` (e.g. `0.15`) to rank plans by mean time plus λ·√Var(T) when probe noise is high (see `slipstream/planner/objective.py`).
 
 ## Architecture
 
@@ -341,6 +341,10 @@ Useful options:
 # Default: probe and choose direct, helper, or hybrid lanes automatically.
 slipstream "$URL"
 
+# Product presets tune the auto path without memorizing low-level flags.
+slipstream "$URL" --product-model turbo
+slipstream "$URL" --product-model direct
+
 # Force a strategy when benchmarking or debugging.
 slipstream "$URL" --mode direct
 slipstream "$URL" --mode hybrid
@@ -444,8 +448,23 @@ curl -X POST http://127.0.0.1:8765/uploads \
 
 For Chromium/Brave, load `integrations/browser-extension` as an unpacked
 extension. When its badge says `ON`, ordinary HTTP(S) browser downloads are
-canceled and handed to the daemon, so the same adaptive Slipstream engine runs
-without changing the website's download button.
+handed to the daemon, so the same adaptive Slipstream engine runs without
+changing the website's download button. The extension posts to the daemon
+first and only cancels the browser's native transfer after Slipstream accepts
+the job; if the daemon is offline, the browser download continues normally.
+
+Open `http://127.0.0.1:8765/ui` for the local dashboard. The dashboard exposes
+downloads, uploads, progress-aware transfer history, LAN peer add/remove,
+LAN discovery/pairing, and product models:
+
+| Model | Behavior |
+| ----- | -------- |
+| Turbo Auto | Default browser/UI model; probes direct, helpers, and peers before the planner picks the lowest ETA plan. |
+| Balanced Auto | Planner on, but skips helper discovery when direct is already fast enough for the file. |
+| Latency First | Caps helper fanout and favors lower-startup plans. |
+| Relay Fleet | Helper/peer lanes only, useful when direct is bad or throttled. |
+| Hybrid Mesh | Forces direct plus helper/peer candidates for WAN experiments. |
+| Direct Safe | Uses only the direct path with Slipstream resume safety. |
 
 ### Menubar app (macOS)
 

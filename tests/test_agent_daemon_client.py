@@ -9,6 +9,7 @@ those in the daemon-client module to redirect through the TestClient.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
 import httpx
@@ -20,6 +21,7 @@ from slipstream.daemon import app as daemon_app
 from slipstream.daemon import DownloadJob
 from slipstream.daemon import jobs as daemon_jobs
 from slipstream.daemon import job_tasks as daemon_job_tasks
+from slipstream.manifests.download import manifest_path_for
 
 
 @pytest.fixture
@@ -49,8 +51,62 @@ def test_health_returns_expected_shape(client: DaemonClient) -> None:
     assert "download_dir" in resp
 
 
+def test_models_endpoint_exposes_turbo_default() -> None:
+    test_client = TestClient(daemon_app)
+    resp = test_client.get("/models")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["default"] == "turbo"
+    assert any(model["id"] == "turbo" for model in data["models"])
+
+
+def test_dashboard_endpoint_serves_product_ui() -> None:
+    test_client = TestClient(daemon_app)
+    resp = test_client.get("/ui")
+    assert resp.status_code == 200
+    text = resp.text
+    assert "Start Download" in text
+    assert "Start Upload" in text
+    assert "Configured Peers" in text
+    assert "innerHTML" not in text
+
+
 def test_list_downloads_initially_empty(client: DaemonClient) -> None:
     assert client.list_downloads() == []
+
+
+def test_jobs_endpoint_includes_manifest_progress(tmp_path) -> None:
+    daemon_jobs.clear()
+    daemon_job_tasks.clear()
+    output = tmp_path / "artifact.bin"
+    manifest = {
+        "version": 1,
+        "url": "https://example.com/artifact.bin",
+        "size": 100,
+        "chunks": [
+            {"index": 0, "start": 0, "end": 39, "status": "done"},
+            {"index": 1, "start": 40, "end": 99, "status": "pending"},
+        ],
+    }
+    path = manifest_path_for(output)
+    path.write_text(json.dumps(manifest))
+    daemon_jobs["j1"] = DownloadJob(
+        id="j1",
+        operation="download",
+        url="https://example.com/artifact.bin",
+        output=str(output),
+        status="running",
+        started_at=1.0,
+        request={"url": "https://example.com/artifact.bin"},
+    )
+
+    resp = TestClient(daemon_app).get("/jobs")
+
+    assert resp.status_code == 200
+    jobs = resp.json()["jobs"]
+    assert jobs[0]["progress"]["bytes_done"] == 40
+    assert jobs[0]["progress"]["bytes_total"] == 100
+    assert jobs[0]["progress"]["chunks_done"] == 1
 
 
 def test_create_download_rejects_non_http(client: DaemonClient) -> None:
@@ -62,6 +118,27 @@ def test_create_download_accepts_valid_url(client: DaemonClient) -> None:
     job = client.create_download("https://example.com/big.bin", mode="direct", planner=True)
     assert job["operation"] == "download"
     assert job["status"] == "running"  # kicked off; not awaited
+
+
+def test_create_download_sends_product_model() -> None:
+    captured: dict = {}
+
+    def _post(url: str, **kwargs):
+        captured.update(kwargs.get("json") or {})
+        request = httpx.Request("POST", url)
+        return httpx.Response(200, request=request, json={"operation": "download"})
+
+    with patch("slipstream.agent.daemon_client.httpx.post", side_effect=_post):
+        client = DaemonClient(base_url="http://daemon")
+        resp = client.create_download(
+            "https://example.com/big.bin",
+            product_model="balanced",
+            probe_helpers=True,
+        )
+
+    assert resp["operation"] == "download"
+    assert captured["product_model"] == "balanced"
+    assert captured["probe_helpers"] is True
 
 
 def test_list_peers_returns_list(client: DaemonClient) -> None:

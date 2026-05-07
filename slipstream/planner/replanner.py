@@ -15,7 +15,7 @@ and leaves work-stealing to move remaining chunks elsewhere.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .models import LaneCapability
 
@@ -91,7 +91,8 @@ class LiveReplanner:
         state = self._lanes.setdefault(key, LaneLive(lane=lane))
         state.bytes_done += bytes_done
         state.elapsed_s += elapsed_s
-        state.chunks_done += 1 if not error else 0
+        if not error and bytes_done > 0:
+            state.chunks_done += 1
         state.errors += 1 if error else 0
 
     def active_lanes(self) -> list[LaneLive]:

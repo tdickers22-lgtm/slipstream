@@ -74,6 +74,40 @@ class TestMakeManifest:
         other = _source(400)
         assert not manifest_is_compatible(m, other)
 
+    def test_manifest_is_compatible_false_when_etag_differs(self) -> None:
+        source = SourceInfo(
+            final_url="https://example.com/file.bin",
+            size=300,
+            supports_ranges=True,
+            etag='"old"',
+        )
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        changed = SourceInfo(
+            final_url=source.final_url,
+            size=source.size,
+            supports_ranges=True,
+            etag='"new"',
+        )
+        assert not manifest_is_compatible(m, changed)
+
+    def test_manifest_is_compatible_false_when_last_modified_differs(self) -> None:
+        source = SourceInfo(
+            final_url="https://example.com/file.bin",
+            size=300,
+            supports_ranges=True,
+            last_modified="Tue, 21 Apr 2026 12:00:00 GMT",
+        )
+        chunks = build_chunks(size=300, chunk_size=100)
+        m = make_manifest(source, 100, chunks)
+        changed = SourceInfo(
+            final_url=source.final_url,
+            size=source.size,
+            supports_ranges=True,
+            last_modified="Wed, 22 Apr 2026 12:00:00 GMT",
+        )
+        assert not manifest_is_compatible(m, changed)
+
 
 class TestChunksFromManifest:
     def test_all_chunks(self) -> None:

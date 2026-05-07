@@ -44,7 +44,7 @@ def test_prefers_helpers_only_when_competitive_with_hybrid(tmp_path: Path) -> No
     result = planner_plan(_intent(134 * MIB), direct, helpers, priors=priors)
     kinds = {lane.kind for lane in result.chosen.plan.lanes}
     assert LaneKind.DIRECT not in kinds, (
-        f"expected helpers-only, got {[(l.kind, l.label) for l in result.chosen.plan.lanes]}"
+        f"expected helpers-only, got {[(lane.kind, lane.label) for lane in result.chosen.plan.lanes]}"
     )
 
 

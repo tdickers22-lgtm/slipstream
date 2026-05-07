@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Slipstream</title>
+  <style>
+    :root {
+      --ink: #10211f;
+      --muted: #65706d;
+      --paper: #fff9ed;
+      --green: #0e8f73;
+      --line: rgba(16, 33, 31, 0.16);
+    }
+    body {
+      width: 330px;
+      margin: 0;
+      color: var(--ink);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f6f8f7;
+    }
+    main { padding: 18px; }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 24px;
+      line-height: 1.1;
+    }
+    p { margin: 0 0 14px; color: var(--muted); line-height: 1.35; }
+    label {
+      display: block;
+      margin: 12px 0 6px;
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    select, input {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px 11px;
+      font: inherit;
+      background: rgba(255, 255, 255, 0.82);
+      box-sizing: border-box;
+    }
+    .switch {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgba(255,255,255,0.58);
+      margin: 14px 0;
+      font-weight: 800;
+    }
+    .switch input { width: auto; transform: scale(1.2); }
+    button {
+      width: 100%;
+      margin-top: 12px;
+      border: 0;
+      border-radius: 6px;
+      padding: 11px 13px;
+      font: inherit;
+      font-weight: 800;
+      cursor: pointer;
+      background: var(--ink);
+      color: white;
+    }
+    button.secondary {
+      background: rgba(16,33,31,0.10);
+      color: var(--ink);
+    }
+    .status {
+      min-height: 18px;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Slipstream</h1>
+    <p>Auto-handoff browser downloads to the local daemon after the daemon accepts the job.</p>
+    <label class="switch">
+      <span>Download hook</span>
+      <input id="enabled" type="checkbox">
+    </label>
+    <label for="model">Product model</label>
+    <select id="model">
+      <option value="turbo">Turbo Auto</option>
+      <option value="balanced">Balanced Auto</option>
+      <option value="latency">Latency First</option>
+      <option value="relay">Relay Fleet</option>
+      <option value="hybrid">Hybrid Mesh</option>
+      <option value="direct">Direct Safe</option>
+    </select>
+    <label for="daemon">Daemon URL</label>
+    <input id="daemon" type="url" spellcheck="false">
+    <button id="test" class="secondary">Test Daemon</button>
+    <button id="open">Open Dashboard</button>
+    <div id="status" class="status"></div>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

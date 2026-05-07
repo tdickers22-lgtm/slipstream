@@ -13,6 +13,7 @@ def test_defaults_when_file_missing(tmp_path: Path) -> None:
     assert cfg.daemon_url == DEFAULT_DAEMON_URL
     assert cfg.use_planner is True
     assert cfg.default_mode == "auto"
+    assert cfg.default_product_model == "turbo"
 
 
 def test_corrupt_file_falls_back_to_defaults(tmp_path: Path) -> None:
@@ -36,6 +37,7 @@ def test_save_then_load_roundtrip(tmp_path: Path) -> None:
         poll_interval_s=5.0,
         use_planner=False,
         default_mode="direct",
+        default_product_model="direct",
     )
     cfg.save(path=path)
 
@@ -50,3 +52,29 @@ def test_partial_file_fills_in_defaults(tmp_path: Path) -> None:
     assert cfg.daemon_url == "http://localhost:9999"
     assert cfg.poll_interval_s == 2.0
     assert cfg.use_planner is True
+
+
+def test_invalid_scalar_values_fall_back_to_safe_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    path.write_text(
+        json.dumps(
+            {
+                "poll_interval_s": "slow",
+                "use_planner": "maybe",
+                "default_mode": "sideways",
+                "default_product_model": "chaos",
+            }
+        )
+    )
+    cfg = AgentConfig.load(path=path)
+    assert cfg.poll_interval_s == 2.0
+    assert cfg.use_planner is True
+    assert cfg.default_mode == "auto"
+    assert cfg.default_product_model == "turbo"
+
+
+def test_string_boolean_values_are_parsed(tmp_path: Path) -> None:
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps({"use_planner": "false"}))
+    cfg = AgentConfig.load(path=path)
+    assert cfg.use_planner is False

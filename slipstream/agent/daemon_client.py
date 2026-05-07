@@ -66,6 +66,8 @@ class DaemonClient:
         output: str | None = None,
         force: bool = False,
         receipt: bool = False,
+        product_model: str = "turbo",
+        probe_helpers: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "url": url,
@@ -73,6 +75,8 @@ class DaemonClient:
             "planner": planner,
             "force": force,
             "receipt": receipt,
+            "product_model": product_model,
+            "probe_helpers": probe_helpers,
         }
         if output:
             payload["output"] = output

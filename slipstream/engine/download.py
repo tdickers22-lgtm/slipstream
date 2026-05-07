@@ -40,7 +40,7 @@ from ..manifests.download import (
 )
 from ..manifests.receipts import write_download_receipt
 from ..models import DirectProbe, HelperProbe, Lane, RangeChunk, SourceInfo
-from ..peers import PeerCredential, PeerRegistry, probe_peer
+from ..peers import PeerRegistry, probe_peer
 from ..planner import (
     PlanningResult,
     PriorsStore,
@@ -87,6 +87,8 @@ async def fetch_range_once(
     secret: str,
     progress: tqdm,
     source_size: int | None = None,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
     relay_ctx: RelayFetchContext | None = None,
 ) -> tuple[str, bool]:
     """Fetch one byte range through ``lane``, writing at the correct offset.
@@ -108,7 +110,14 @@ async def fetch_range_once(
         and end == source_size - 1
     )
     request_url, params, headers, require_partial = _lane_request(
-        lane, source_url, start, end, secret, whole_file=whole_file
+        lane,
+        source_url,
+        start,
+        end,
+        secret,
+        whole_file=whole_file,
+        source_etag=source_etag,
+        source_last_modified=source_last_modified,
     )
     sess = None
     if relay_ctx and lane.kind in ("helper", "peer") and lane.helper_url:
@@ -199,6 +208,8 @@ def _lane_request(
     end: int,
     secret: str,
     whole_file: bool = False,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
 ) -> tuple[str, dict | None, dict, bool]:
     """Resolve a range request to (url, params, headers, require_206)."""
     if lane.kind in ("helper", "peer"):
@@ -206,9 +217,14 @@ def _lane_request(
             raise DownloadError(f"{lane.kind} lane has no helper URL")
         peer_secret = _secret_for_lane(lane, secret)
         headers = {"Authorization": f"Bearer {peer_secret}"} if peer_secret else {}
+        params: dict[str, int | str] = {"url": source_url, "start": start, "end": end}
+        if source_etag:
+            params["etag"] = source_etag
+        if source_last_modified:
+            params["last_modified"] = source_last_modified
         return (
             f"{lane.helper_url.rstrip('/')}/fetch",
-            {"url": source_url, "start": start, "end": end},
+            params,
             headers,
             False,
         )
@@ -224,14 +240,11 @@ def _lane_request(
 def _secret_for_lane(lane: Lane, default_secret: str) -> str:
     """Return the auth secret for ``lane``.
 
-    Remote helpers share the global SLIPSTREAM_SECRET. Peers may carry a
-    per-peer secret attached via the engine lane's ``label`` -> registry
-    lookup (handled at call sites). For now we keep a simple default-chain:
-    use the global secret unless a peer-specific secret was registered by the
-    engine on the Lane object via ``lane.region`` (reserved) - default to
-    global.
+    Remote helpers usually share the global ``SLIPSTREAM_SECRET``. LAN peers
+    may carry their own secret from the peer registry, which takes precedence
+    once it is attached to the engine lane.
     """
-    return default_secret
+    return lane.auth_secret if lane.auth_secret is not None else default_secret
 
 
 async def _worker_loop(
@@ -250,6 +263,8 @@ async def _worker_loop(
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
     source_size: int | None = None,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
     relay_ctx: RelayFetchContext | None = None,
 ) -> None:
     consecutive_failures = 0
@@ -276,6 +291,8 @@ async def _worker_loop(
             sha256, cache_hit = await fetch_range_once(
                 client, lane, source_url, chunk.start, chunk.end, fd, secret, progress,
                 source_size=source_size,
+                source_etag=source_etag,
+                source_last_modified=source_last_modified,
                 relay_ctx=relay_ctx,
             )
             elapsed = time.perf_counter() - t0
@@ -328,6 +345,8 @@ async def _worker(
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
     source_size: int | None = None,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
     relay_ctx: RelayFetchContext | None = None,
 ) -> None:
     """Per-lane worker; uses a dedicated bound client for multi-WAN direct legs."""
@@ -349,6 +368,8 @@ async def _worker(
                 manifest_path,
                 manifest_lock,
                 source_size=source_size,
+                source_etag=source_etag,
+                source_last_modified=source_last_modified,
                 relay_ctx=relay_ctx,
             )
     else:
@@ -368,6 +389,8 @@ async def _worker(
             manifest_path,
             manifest_lock,
             source_size=source_size,
+            source_etag=source_etag,
+            source_last_modified=source_last_modified,
             relay_ctx=relay_ctx,
         )
 
@@ -384,6 +407,8 @@ async def run_chunk_queue(
     manifest: dict,
     manifest_path: Path,
     source_size: int | None = None,
+    source_etag: str | None = None,
+    source_last_modified: str | None = None,
     relay_ctx: RelayFetchContext | None = None,
 ) -> tuple[list[str], list[str]]:
     """Run a work-stealing chunk queue across all ``lanes`` until drain or stop."""
@@ -401,6 +426,8 @@ async def run_chunk_queue(
                 client, lane, source_url, fd, secret, progress, queue, stop_event,
                 warnings, fatal_errors, max_chunk_attempts, manifest, manifest_path,
                 manifest_lock, source_size=source_size, relay_ctx=relay_ctx,
+                source_etag=source_etag,
+                source_last_modified=source_last_modified,
             )
         )
         for lane in lanes
@@ -639,8 +666,16 @@ async def _download_ranged(
     if mode != "direct":
         helpers: list[str] = []
         skip_probe_signal = _best_direct_probe_for_skip(direct_probe, extra_direct_probes)
-        skip_reason = _auto_skip_helpers_reason(
-            mode, source.size, skip_probe_signal, priors=priors, destination_url=source.final_url
+        skip_reason = (
+            ""
+            if force_probe
+            else _auto_skip_helpers_reason(
+                mode,
+                source.size,
+                skip_probe_signal,
+                priors=priors,
+                destination_url=source.final_url,
+            )
         )
         if skip_reason:
             print(f"skipping helper discovery: {skip_reason}")
@@ -668,6 +703,8 @@ async def _download_ranged(
             selected = await select_helpers(
                 probe, helpers, source.final_url, source.size, secret,
                 max_helpers, helper_probe_bytes, skip_probe, helper_force_probe,
+                source_etag=source.etag,
+                source_last_modified=source.last_modified,
             )
         elif mode == "helpers" and not registry and not skip_reason:
             print("error: coordinator returned no helpers", file=sys.stderr)
@@ -971,6 +1008,8 @@ async def _run_transfer(
                 client, transfer_lanes, source.final_url, fd, secret, progress,
                 pending_chunks, max_chunk_attempts, manifest, manifest_path,
                 source_size=source.size,
+                source_etag=source.etag,
+                source_last_modified=source.last_modified,
                 relay_ctx=relay_ctx,
             )
             wall_s = time.perf_counter() - t_wall0
