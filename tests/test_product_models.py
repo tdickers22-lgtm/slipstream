@@ -18,7 +18,7 @@ def test_product_models_expose_default_turbo() -> None:
     assert any(model["id"] == "turbo" for model in payload)
 
 
-def test_turbo_forces_helper_probe_for_auto_downloads() -> None:
+def test_turbo_uses_setup_aware_auto_downloads() -> None:
     options = resolve_download_options(
         product_model="turbo",
         requested_mode="auto",
@@ -28,6 +28,18 @@ def test_turbo_forces_helper_probe_for_auto_downloads() -> None:
 
     assert options.mode == "auto"
     assert options.planner is True
+    assert options.force_probe is False
+
+
+def test_explicit_probe_helpers_still_forces_helper_probe() -> None:
+    options = resolve_download_options(
+        product_model="turbo",
+        requested_mode="auto",
+        requested_planner=True,
+        requested_max_helpers=0,
+        requested_probe_helpers=True,
+    )
+
     assert options.force_probe is True
 
 

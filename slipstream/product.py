@@ -36,9 +36,8 @@ PRODUCT_MODELS: dict[str, ProductModel] = {
     "turbo": ProductModel(
         id="turbo",
         name="Turbo Auto",
-        summary="Probe direct, helpers, and peers, then pick the lowest ETA plan.",
+        summary="Pick the fastest setup-aware plan, skipping helper probes when direct is enough.",
         mode="auto",
-        force_probe=True,
         badge="fastest",
         use_case="Default for browser handoff and big public downloads.",
     ),

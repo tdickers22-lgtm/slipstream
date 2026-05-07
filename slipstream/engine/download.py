@@ -47,7 +47,12 @@ from ..planner import (
     TransferIntent,
     explain_planning_result,
 )
-from ..planner.core import PRIOR_DISCOUNT, PRIOR_MAX_LIFT_FACTOR, plan as planner_plan
+from ..planner.core import (
+    PRIOR_DISCOUNT,
+    PRIOR_MAX_LIFT_FACTOR,
+    direct_lane_from_probe,
+    plan as planner_plan,
+)
 from ..planner.models import Direction, LaneCapability
 from ..probes.direct import probe_direct
 from ..probes.helpers import select_helpers
@@ -1161,20 +1166,31 @@ def _auto_skip_helpers_reason(
     if not direct_probe or not direct_probe.ok or direct_probe.probe_mbps <= 0:
         return ""
 
-    effective_mbps = direct_probe.probe_mbps
+    direct_lane = direct_lane_from_probe(direct_probe)
+    effective_mbps = (
+        direct_lane.throughput_mbps
+        if direct_lane is not None and direct_lane.throughput_mbps is not None
+        else direct_probe.probe_mbps
+    )
+    ramp_note = (
+        " (ramp-adjusted probe)"
+        if effective_mbps > direct_probe.probe_mbps * 1.25
+        else ""
+    )
     prior_note = ""
     if priors is not None and destination_url:
         prior = priors.get(destination_url, "direct")
         if prior is not None and prior.trials >= 1 and prior.mbps > 0:
             prior_mbps = prior.mbps * PRIOR_DISCOUNT
-            prior_mbps = min(prior_mbps, direct_probe.probe_mbps * PRIOR_MAX_LIFT_FACTOR)
+            prior_mbps = min(prior_mbps, effective_mbps * PRIOR_MAX_LIFT_FACTOR)
             if prior_mbps > effective_mbps:
                 effective_mbps = prior_mbps
+                ramp_note = ""
                 prior_note = f" (via bounded prior {prior.mbps:.0f} Mbps)"
 
     if size <= SKIP_HELPERS_FILE_SIZE_CEILING and effective_mbps >= SKIP_HELPERS_DIRECT_MBPS_FLOOR:
         return (
-            f"direct {effective_mbps:.0f} Mbps{prior_note} is already fast "
+            f"direct {effective_mbps:.0f} Mbps{prior_note or ramp_note} is already fast "
             f"and file is {size / 1e6:.0f} MB (< {SKIP_HELPERS_FILE_SIZE_CEILING // (1024 * 1024)} MB)"
         )
     return ""

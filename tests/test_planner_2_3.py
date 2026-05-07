@@ -99,7 +99,7 @@ class TestProbeRamp:
         assert cap is not None
         assert cap.throughput_mbps == 80.0
 
-    def test_helper_uses_bottleneck_of_ramped_relay_and_origin_probes(self) -> None:
+    def test_helper_ramp_is_capped_by_relay_leg_probe(self) -> None:
         probe = HelperProbe(
             url="https://h.example",
             ok=True,
@@ -110,7 +110,7 @@ class TestProbeRamp:
             probe_bytes=256 * KIB,
         )
         cap = helper_lane_from_probe(probe)
-        assert 34.0 < (cap.throughput_mbps or 0.0) < 36.0
+        assert 11.5 < (cap.throughput_mbps or 0.0) < 11.7
 
     def test_large_helper_probe_uses_smaller_ramp_correction(self) -> None:
         probe = HelperProbe(

@@ -98,19 +98,28 @@ DIRECT_RAMP_MAX_FACTOR = 8.0
 RELAY_RAMP_RTT_FLOOR_MS = 150.0
 RELAY_RAMP_MBPS_CEILING = 40.0
 RELAY_RAMP_BASE_MS = 20.0
-# 256 KiB helper probes can under-read long-haul steady state by ~10-12x.
-# Larger probes already observe more of TCP slow-start, so shrink that
-# correction by probe size. The 1 GiB Hetzner/Fly run landed near 4.5x for
-# 1 MiB probes, matching the sqrt-ish decay encoded below.
+# 256 KiB helper probes can under-read long-haul steady state. Larger probes
+# already observe more of TCP slow-start, so shrink that correction by probe
+# size. The origin probe is useful, but the helper-to-client relay leg remains
+# the bottleneck that decides whether a helper can actually help this device.
 RELAY_RAMP_REFERENCE_PROBE_BYTES = 256 * KIB
 RELAY_RAMP_SIZE_DECAY_EXPONENT = 0.7
 RELAY_RAMP_MIN_FACTOR_FOR_LARGE_PROBES = 3.0
 RELAY_RAMP_MAX_FACTOR = 12.0
 RELAY_RAMP_MAX_FACTOR_WITHOUT_ORIGIN = 4.0
+# Keep ramp correction tied to measured end-to-end relay throughput. Real
+# RIKEN/OVH benchmarks showed that letting a strong helper-origin probe lift a
+# 2-3 Mbps helper-to-client probe by 10-12x made medium downloads slower than
+# plain curl. Four times the relay probe still allows slow-start recovery, while
+# forcing weak helper paths to prove themselves through priors or bigger probes.
+HELPER_RELAY_MAX_LIFT_FACTOR = 4.0
 # Relays need a meaningful aggregate advantage before the planner gives up a
 # strong direct lane. Without this guard, weak relay pools can look attractive
 # on paper because the estimator cannot know the client's real downlink cap.
+# Medium downloads get a stricter bar because a wrong helper choice has little
+# time to amortize probe/setup overhead and prior noise.
 RELAY_ADVANTAGE_OVER_DIRECT_FACTOR = 1.25
+MEDIUM_RELAY_ADVANTAGE_OVER_DIRECT_FACTOR = 1.50
 # Helpers-only avoids direct/helper downlink contention, but the amount of
 # planner bias that deserves shrinks as the predicted transfer gets longer.
 # On GB-scale runs, a fixed 2x allowance can hide several minutes of estimated
@@ -287,7 +296,7 @@ def plan(
         for c in candidates
     )
     primary = directs[0] if directs else None
-    chosen = _select(estimates, primary, cfg)
+    chosen = _select(estimates, primary, cfg, size)
     return PlanningResult(chosen=chosen, candidates=estimates, horizon=horizon_for(size))
 
 
@@ -356,7 +365,7 @@ def plan_upload(
         )
         for c in candidates
     )
-    chosen = _select(estimates, direct, cfg)
+    chosen = _select(estimates, direct, cfg, size)
     return PlanningResult(chosen=chosen, candidates=estimates, horizon=horizon_for(size))
 
 
@@ -464,8 +473,15 @@ def _helper_effective_mbps(probe: HelperProbe) -> float | None:
         max_factor=ramp_max_factor,
     )
     if relay is not None and origin is not None:
-        return max(probe.probe_mbps or 0.0, min(relay, origin))
-    return relay or origin or None
+        effective = max(probe.probe_mbps or 0.0, min(relay, origin))
+    else:
+        effective = relay or origin or None
+    if effective is None:
+        return None
+    if probe.probe_mbps > 0:
+        relay_cap = probe.probe_mbps * HELPER_RELAY_MAX_LIFT_FACTOR
+        effective = max(probe.probe_mbps, min(effective, relay_cap))
+    return effective
 
 
 def _slow_start_adjusted_mbps(
@@ -633,6 +649,7 @@ def _select(
     estimates: tuple[PlanEstimate, ...],
     direct: LaneCapability | None,
     cfg: PlannerConfig,
+    size_bytes: int = 0,
 ) -> PlanEstimate:
     """Pick the lowest expected time, favoring direct-only on ties.
 
@@ -689,16 +706,17 @@ def _select(
     )
     if helpers_only is not None and best is not helpers_only:
         best_has_direct = any(lane.kind == LaneKind.DIRECT for lane in best.plan.lanes)
-        # Keep the RIKEN+Fly short-transfer behavior (hybrid estimated ~10s,
-        # helpers-only ~16s, actual hybrid ~30s), but decay that bias for long
-        # transfers where a 2x allowance can leave minutes on the table.
+        # Prefer helpers-only over a close hybrid only when the relay pool has
+        # enough aggregate proof. This preserves the direct-straggler fix for
+        # real helper wins without repeating the weak-relay medium-download
+        # failure where helper-origin speed hid a slow helper-to-client leg.
         if (
             best_has_direct
             and selection_score(best) > 5.0
             and selection_score(helpers_only)
             <= selection_score(best) * _helper_only_swap_ratio(selection_score(best))
             and _relay_mbps(helpers_only) >= (
-                _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+                _direct_mbps(direct_only) * _relay_advantage_factor(size_bytes)
             )
         ):
             best = helpers_only
@@ -710,7 +728,7 @@ def _select(
         best is not direct_only
         and _relay_mbps(best) > 0
         and _relay_mbps(best)
-        < _direct_mbps(direct_only) * RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+        < _direct_mbps(direct_only) * _relay_advantage_factor(size_bytes)
         and selection_score(direct_only) - selection_score(best)
         < _weak_relay_required_gain_s(selection_score(direct_only))
     ):
@@ -763,6 +781,13 @@ def _helper_only_swap_ratio(best_score_s: float) -> float:
     return HELPER_ONLY_SWAP_MIN_RATIO + (
         (HELPER_ONLY_SWAP_MAX_RATIO - HELPER_ONLY_SWAP_MIN_RATIO) * decay
     )
+
+
+def _relay_advantage_factor(size_bytes: int) -> float:
+    """Required relay/direct aggregate Mbps ratio for non-large transfers."""
+    if horizon_for(size_bytes) == "large":
+        return RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
+    return MEDIUM_RELAY_ADVANTAGE_OVER_DIRECT_FACTOR
 
 
 def _weak_relay_required_gain_s(direct_score_s: float) -> float:

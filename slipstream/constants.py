@@ -64,9 +64,9 @@ def helper_upstream_hint_enabled_from_env() -> bool:
 # prior-discounted signal (max(probe, prior * 0.8)) that threshold was
 # almost never crossed even on connections where direct was clearly fast
 # enough. 30 Mbps is conservative enough that below it helpers can still
-# plausibly add value (a 130 MB file at 30 Mbps is 35s, so a ~3s helper
-# probe pays for itself if helpers parallelize at all).
-SKIP_HELPERS_FILE_SIZE_CEILING = 100 * MIB
+# plausibly add value, while above it medium files rarely amortize remote
+# helper setup unless the helper path is already known to be excellent.
+SKIP_HELPERS_FILE_SIZE_CEILING = 256 * MIB
 SKIP_HELPERS_DIRECT_MBPS_FLOOR = 30.0
 
 # Helpers can add this opt-in header on upstream Range GETs so private origins

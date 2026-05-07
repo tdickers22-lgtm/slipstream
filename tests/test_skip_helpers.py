@@ -33,6 +33,18 @@ def test_dont_skip_slow_direct() -> None:
     assert not reason
 
 
+def test_skip_medium_file_when_high_rtt_direct_probe_ramps_above_floor() -> None:
+    direct = DirectProbe(ok=True, probe_mbps=7.5, first_byte_ms=300.0, score=7.5)
+    reason = _auto_skip_helpers_reason(
+        "auto",
+        size=134 * MIB,
+        direct_probe=direct,
+    )
+
+    assert reason
+    assert "ramp-adjusted" in reason
+
+
 def test_dont_skip_hybrid_mode() -> None:
     """User explicitly asked for hybrid; don't override their request."""
     reason = _auto_skip_helpers_reason(
