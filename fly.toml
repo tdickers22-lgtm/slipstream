@@ -1,33 +1,36 @@
-# fly.toml app configuration file generated for slipstream-helper-tdickers on 2026-04-20T19:50:34-04:00
-#
-# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
-#
-
-app = 'slipstream-helper-tdickers'
-primary_region = 'syd'
+# Reusable Fly Launch configuration for a Slipstream helper.
+# Create your own app name and region with:
+#   fly launch --name <unique-name> --region <region> --copy-config --no-deploy
+# Keep SLIPSTREAM_SECRET out of this file; set it with `fly secrets set`.
+# Current configuration reference: https://fly.io/docs/reference/configuration/
 
 [build]
   dockerfile = 'Dockerfile'
 
 [env]
   PORT = '8001'
+  HOST = '0.0.0.0'
+  SLIPSTREAM_ALLOW_PRIVATE_TARGETS = '0'
 
 [http_service]
   internal_port = 8001
   force_https = true
-  auto_stop_machines = 'off'
+  auto_stop_machines = 'stop'
   auto_start_machines = true
-  min_machines_running = 1
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = 'requests'
+    soft_limit = 20
+    hard_limit = 40
 
   [[http_service.checks]]
     interval = '30s'
     timeout = '5s'
-    grace_period = '10s'
+    grace_period = '15s'
     method = 'GET'
     path = '/health'
 
 [[vm]]
   size = 'shared-cpu-1x'
   memory = '512mb'
-  cpus = 1
-  memory_mb = 512

@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .utils import open_private_text, redact_url
+
 log = logging.getLogger("slipstream.billing")
 
 
@@ -46,7 +48,10 @@ def record_billing_event(
         if not resource_url:
             log.warning("billing: skip record (no resource_url or url_sha256)")
             return
-        digest = hashlib.sha256(resource_url.encode()).hexdigest()
+        # Normalize away embedded credentials and signed query parameters so
+        # metering groups the resource without retaining a credential-derived
+        # fingerprint.
+        digest = hashlib.sha256(redact_url(resource_url).encode()).hexdigest()
     else:
         digest = url_sha256
     tenant = tenant_id if tenant_id is not None else os.environ.get("SLIPSTREAM_TENANT_ID", "").strip() or None
@@ -63,9 +68,8 @@ def record_billing_event(
     if extra:
         row["extra"] = extra
     try:
-        p.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(row, separators=(",", ":"), sort_keys=True) + "\n"
-        with open(p, "a", encoding="utf-8") as f:
+        with open_private_text(p, "a") as f:
             f.write(line)
     except OSError as e:
         log.warning("could not append billing log %s: %s", p, e)

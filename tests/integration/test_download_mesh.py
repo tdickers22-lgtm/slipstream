@@ -11,6 +11,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import FastAPI, Request
+from starlette.responses import Response
 
 from slipstream.chunking import build_chunks
 from slipstream.engine.download import download
@@ -157,6 +159,193 @@ def test_mesh_download_writes_receipt(
     receipt = download_receipt_path(out)
     assert receipt.exists()
     assert '"operation": "download"' in receipt.read_text()
+
+
+def test_mesh_expected_sha256_mismatch_discards_output(
+    tmp_path: Path,
+    priors_path: Path,
+) -> None:
+    payload = _payload(64 * 1024)
+    out = tmp_path / "untrusted.bin"
+    transport = httpx.ASGITransport(app=build_mesh_app(payload))
+
+    async def go() -> int:
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://testserver",
+            follow_redirects=True,
+        ) as client:
+            return await download(
+                "http://testserver/file",
+                out,
+                "http://testserver/coord",
+                "",
+                True,
+                "direct",
+                True,
+                0,
+                16 * 1024,
+                8192,
+                False,
+                True,
+                3,
+                http_client=client,
+                expected_sha256="0" * 64,
+            )
+
+    assert asyncio.run(go()) == 1
+    assert not out.exists()
+    assert not part_path_for(out).exists()
+    assert not manifest_path_for(out).exists()
+
+
+def test_unvalidated_source_falls_back_to_one_direct_response(
+    tmp_path: Path,
+    priors_path: Path,
+    monkeypatch,
+) -> None:
+    payload = b"one consistent representation"
+    app = FastAPI()
+    calls = {"full": 0, "coordinator": 0}
+    monkeypatch.setenv("SLIPSTREAM_WHOLEFILE_GZIP", "off")
+
+    @app.head("/file")
+    async def head_file() -> Response:
+        return Response(
+            headers={"Content-Length": str(len(payload)), "Accept-Ranges": "bytes"}
+        )
+
+    @app.get("/file")
+    async def get_file(request: Request) -> Response:
+        assert "range" not in request.headers
+        calls["full"] += 1
+        return Response(content=payload, headers={"Content-Length": str(len(payload))})
+
+    @app.get("/coord/helpers")
+    async def helpers() -> dict:
+        calls["coordinator"] += 1
+        return {"helpers": []}
+
+    out = tmp_path / "consistent.bin"
+
+    async def go() -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            return await download(
+                "http://testserver/file",
+                out,
+                "http://testserver/coord",
+                "",
+                True,
+                "auto",
+                True,
+                0,
+                8,
+                8,
+                False,
+                False,
+                3,
+                http_client=client,
+            )
+
+    assert asyncio.run(go()) == 0
+    assert out.read_bytes() == payload
+    assert calls == {"full": 1, "coordinator": 0}
+
+
+def test_download_never_clobbers_file_created_during_transfer(
+    tmp_path: Path,
+    priors_path: Path,
+) -> None:
+    payload = b"completed transfer bytes"
+    out = tmp_path / "race.bin"
+    app = FastAPI()
+
+    @app.head("/file")
+    async def head_file() -> Response:
+        return Response(
+            headers={"Content-Length": str(len(payload)), "Accept-Ranges": "bytes"}
+        )
+
+    @app.get("/file")
+    async def get_file() -> Response:
+        out.write_bytes(b"created by another process")
+        return Response(content=payload, headers={"Content-Length": str(len(payload))})
+
+    async def go() -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            return await download(
+                "http://testserver/file",
+                out,
+                "http://testserver/coord",
+                "",
+                False,
+                "direct",
+                True,
+                0,
+                8,
+                8,
+                False,
+                False,
+                3,
+                http_client=client,
+            )
+
+    assert asyncio.run(go()) == 2
+    assert out.read_bytes() == b"created by another process"
+    assert part_path_for(out).read_bytes() == payload
+
+
+def test_empty_download_still_verifies_a_direct_get(
+    tmp_path: Path,
+    priors_path: Path,
+) -> None:
+    app = FastAPI()
+    calls = {"get": 0}
+
+    @app.head("/empty")
+    async def head_empty() -> Response:
+        return Response(headers={"Content-Length": "0", "ETag": '"empty"'})
+
+    @app.get("/empty")
+    async def get_empty(request: Request) -> Response:
+        assert request.headers["if-match"] == '"empty"'
+        calls["get"] += 1
+        return Response(content=b"", headers={"Content-Length": "0", "ETag": '"empty"'})
+
+    out = tmp_path / "empty.bin"
+
+    async def go() -> int:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            return await download(
+                "http://testserver/empty",
+                out,
+                "http://testserver/coord",
+                "",
+                False,
+                "direct",
+                True,
+                0,
+                None,
+                8,
+                False,
+                False,
+                3,
+                http_client=client,
+                expected_sha256=hashlib.sha256(b"").hexdigest(),
+            )
+
+    assert asyncio.run(go()) == 0
+    assert out.read_bytes() == b""
+    assert calls == {"get": 1}
 
 
 def test_mesh_resume_from_manifest(

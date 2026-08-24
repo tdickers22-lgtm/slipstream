@@ -1,242 +1,244 @@
 # Benchmark Playbook
 
-End-to-end recipe to produce a Slipstream benchmark report that's good enough to post publicly.
+Use this playbook to measure Slipstream without accidentally benchmarking a
+cache, a CDN edge, or a warm-up artifact. A negative result is still a valid
+result: the product should choose direct when relays cannot improve completion
+time.
 
-**Goal:** download a file through a geographically-distant helper and show slipstream beats plain `curl` on the same URL from the same client.
+## 1. State the hypothesis first
 
-**Total cost:** $0 (Oracle Cloud Always Free + a few hours of your time).
+A defensible run answers one narrow question:
 
----
+> From this client, for this immutable object, does Slipstream's default plan
+> complete faster than a normal single `curl` transfer without changing bytes?
 
-## Step 0: What "a good benchmark" requires
+Record before testing:
 
-The benchmark is only convincing if the helper is **near the source** and **far from you**. If the helper is next to you, you're just proving that a proxy doesn't help (it doesn't). If the helper is next to the source, you're proving that a short-RTT fetch-and-relay beats a long-RTT direct connection.
+- client city/region, access type, and measured downlink;
+- helper provider/region and machine shape;
+- source hostname, approximate region, size, ETag/Last-Modified, and publisher
+  SHA-256 when one exists;
+- Slipstream version and exact git commit;
+- whether helper caching and relay crypto were enabled;
+- UTC start time and every command used.
 
-**Pick two corners of the world:**
+The favorable topology is client ↔ distant origin with a helper near that
+origin. A helper near the client usually adds overhead. A CDN that already
+serves the object near the client leaves little for a relay to improve.
 
-| If you live in... | Put helper in... | Pick source URL hosted in... |
-| --- | --- | --- |
-| North America (east) | Tokyo or Sydney | Japan / Australia mirrors |
-| North America (west) | Frankfurt or São Paulo | EU / SA mirrors |
-| Europe | Singapore or Sydney | APAC mirrors |
-| Australia | US East (Virginia) or Frankfurt | US / EU mirrors |
+## 2. Provision one measured helper
 
-Source ≠ on a CDN. If the URL ends up served from a Cloudflare/Akamai edge near you, slipstream has nothing to improve. Use:
-- University mirrors (e.g., `ftp.riken.jp`, `ftp.heanet.ie`, `mirror.internode.on.net`)
-- Kernel.org regional mirrors (`cdn.kernel.org` is CDN'd — avoid; use `ftp.riken.jp/Linux/kernel.org/…`)
-- Hugging Face model weights (large, mostly not CDN-fronted for older models)
+Any small VPS is enough for a first run. Check the provider's current compute
+and egress pricing instead of copying a cost estimate from this repository.
 
----
+OCI can be a no-cost option for eligible accounts, but capacity and tenancy
+limits apply. Oracle's [current Free Tier documentation](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier.htm)
+lists an aggregate Always Free Ampere allowance of 2 OCPUs and 12 GB of memory;
+do not use the old 4 OCPU/24 GB figure. Select the current Ubuntu 24.04 image
+family shown in Oracle's [OCI image catalog](https://docs.oracle.com/en-us/iaas/images/ubuntu-2404/),
+not a dated image name copied from a screenshot.
 
-## Step 1: Sign up for Oracle Cloud (15 minutes)
+For OCI:
 
-1. Go to **https://www.oracle.com/cloud/free/** and click **Start for free**.
-2. Create account. You'll need:
-    - A credit card (for identity verification only — not charged unless you upgrade)
-    - A phone number
-    - An email address
-3. **Pick your home region carefully.** The region you pick at signup determines where your Always Free resources live and **cannot be changed later**. Pick a region far from your location. For a Montreal user, pick `ap-tokyo-1` or `ap-sydney-1`.
-4. Complete signup, verify email/phone, wait ~5 minutes for tenancy provisioning.
+1. Choose the home region carefully; Always Free compute is tied to it.
+2. Create an Ampere `VM.Standard.A1.Flex` instance with 1 OCPU and 6 GB RAM.
+3. Select the latest Canonical Ubuntu 24.04 aarch64 image.
+4. Assign a public IP and add a DNS `A` record such as
+   `helper-tokyo.example.com`.
+5. Permit inbound TCP `22`, `80`, and `443`. Do **not** expose port `8001`.
 
-If the signup flow fails (Oracle's signup is famously flaky): try a different browser, different card, or wait 30 minutes and retry. Do not rage-quit — the end result is worth the friction.
+The same network layout applies at another provider: SSH and the TLS proxy are
+public; the Slipstream process remains on loopback.
 
----
+## 3. Install a pinned helper
 
-## Step 2: Launch a free ARM VM (10 minutes)
-
-In the Oracle Cloud Console:
-
-1. Hamburger menu → **Compute** → **Instances** → **Create instance**.
-2. **Name:** `slipstream-helper-tokyo` (or wherever).
-3. **Image:** Change → Canonical Ubuntu → `Ubuntu 22.04`.
-4. **Shape:** Change → **Ampere** (ARM) → `VM.Standard.A1.Flex`.
-    - Set **OCPUs: 2**, **Memory: 12 GB**. This is within the Always Free allocation (up to 4 OCPU / 24 GB total across all ARM instances).
-5. **Networking:** leave defaults (new VCN with public subnet). Ensure "Assign a public IPv4 address" is checked.
-6. **SSH keys:** paste your public key (or generate one and download the private key).
-7. Click **Create**. Wait ~60 seconds for provisioning.
-
-Note the **public IP** that appears on the instance page — you'll SSH to this and clients will connect to it.
-
----
-
-## Step 3: Open the helper port on two firewalls (5 minutes)
-
-Oracle blocks everything by default at **two layers**. You must open both.
-
-### 3a. VCN Security List (cloud firewall)
-
-1. From the instance page → **Primary VNIC** → click the **Subnet** link → **Security Lists** → **Default Security List**.
-2. **Add Ingress Rule**:
-    - Source CIDR: `0.0.0.0/0`
-    - IP Protocol: **TCP**
-    - Destination Port Range: `8001` (or `443` if you're adding Caddy for TLS)
-3. Save.
-
-### 3b. Instance iptables (OS firewall)
-
-SSH in (username is `ubuntu` for Ubuntu images):
+Generate a URL-safe token on your client, save it in a password manager, then
+use that same value while installing the helper. The benchmark client needs it
+later.
 
 ```bash
-ssh ubuntu@<public-ip>
-sudo iptables -I INPUT 6 -p tcp --dport 8001 -j ACCEPT
-sudo netfilter-persistent save
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 ```
 
-Confirm: `curl http://<public-ip>:8001/` from your laptop should fail with "connection refused" (good — port is reachable, just no server yet) rather than hang forever (bad — firewall is still blocking).
-
----
-
-## Step 4: Install the helper (5 minutes)
-
-Still SSH'd into the VPS:
+On the helper, fetch the reviewed commit and run the hardened installer. The
+placeholder below must be replaced with the full post-audit commit SHA:
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y python3-venv git
+REF='full-reviewed-commit-sha'
+git clone --filter=blob:none \
+  https://github.com/tdickers22-lgtm/slipstream.git
+cd slipstream
+git fetch --force --depth=1 origin "$REF"
+git checkout --detach FETCH_HEAD
 
-# Clone and install (replace with your fork/path)
-git clone https://github.com/tdickers22-lgtm/slipstream /opt/slipstream
-cd /opt/slipstream
-
-# Generate a shared secret
-SECRET=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
-echo "SECRET: $SECRET"   # save this; your client needs it
-
-# Run the provisioning script
-sudo -E env SLIPSTREAM_SECRET="$SECRET" bash deploy/setup-helper.sh
+SECRET='token-generated-and-saved-on-the-client'
+sudo -E env \
+  SLIPSTREAM_SECRET="$SECRET" \
+  SLIPSTREAM_REF="$REF" \
+  bash deploy/setup-helper.sh
 ```
 
-Verify:
+After a `v0.3.0` tag is actually published, it can replace the SHA. The
+installer has no default ref on purpose. `main` is a mutable, explicit
+development-only choice, not a reproducible production pin.
+
+The installer runs the helper as a non-root user on `127.0.0.1:8001`. Put it
+behind TLS; this Caddy example is sufficient once DNS resolves to the host:
+
+```caddyfile
+helper-tokyo.example.com {
+    reverse_proxy 127.0.0.1:8001
+}
+```
+
+See Caddy's [official install guide](https://caddyserver.com/docs/install) for
+your distribution. Then validate the public endpoint from the client:
 
 ```bash
-curl http://localhost:8001/health
-# {"status":"ok"}
+export SLIPSTREAM_SECRET='token-from-the-helper-install'
+export HELPER_URL='https://helper-tokyo.example.com'
 
-# And from your laptop:
-curl http://<public-ip>:8001/health
-# {"status":"ok"}
+curl --fail "$HELPER_URL/health"
+curl --fail \
+  -H "Authorization: Bearer $SLIPSTREAM_SECRET" \
+  "$HELPER_URL/auth-check"
 ```
 
-If the remote `curl` hangs, Step 3 wasn't completed — go back and check both firewall layers.
+The second request must fail with a wrong token. The helper rejects private,
+loopback, link-local, metadata, and unsafe redirect targets by default. Never
+set `SLIPSTREAM_ALLOW_PRIVATE_TARGETS=1` on this public benchmark helper.
 
----
+### Disable helper caching for a cold-path benchmark
 
-## Step 5: Wire up your local client (5 minutes)
+Repeated Slipstream runs can otherwise become cache hits while `curl` still
+fetches the origin. On the helper, add this line to
+`/etc/slipstream/helper.env` and restart:
 
-On your laptop:
+```ini
+SLIPSTREAM_CACHE_MAX_BYTES=0
+```
 
 ```bash
-cd ~/path/to/slipstream
-. venv/bin/activate   # or create one with python3 -m venv venv && pip install -e .
-
-# Point coordinator's helpers.json at your Tokyo helper
-echo '["http://<public-ip>:8001"]' > helpers.json
-
-# Export the same secret
-export SLIPSTREAM_COORDINATOR=http://localhost:8000
-export SLIPSTREAM_SECRET=<paste-secret-from-step-4>
-
-# Start coordinator in the background
-SLIPSTREAM_HELPERS=helpers.json slipstream-coordinator > /tmp/coord.log 2>&1 &
-
-# Smoke test
-curl "$SLIPSTREAM_COORDINATOR/helpers"
-# {"helpers":["http://<public-ip>:8001"]}
-
-slipstream https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz -o /tmp/test.tar.xz
-# should show download progress through your Tokyo helper
+sudo systemctl restart slipstream-helper
+sudo systemctl status --no-pager slipstream-helper
 ```
 
-By default, the client uses an adaptive chunk queue. It probes helpers when
-`--max-helpers` selects a subset of the coordinator list. To pin a benchmark to
-three helpers or a fixed chunk size:
+Run a separate, clearly labeled experiment if cache-assisted performance is
+what you intend to measure.
+
+## 4. Configure the client
+
+Use a clean virtual environment and expose the one helper through a local,
+loopback-only coordinator:
 
 ```bash
-slipstream "$URL" --max-helpers 3 --chunk-size 32m
+REF='same-full-reviewed-commit-sha-used-on-the-helper'
+git clone https://github.com/tdickers22-lgtm/slipstream.git slipstream-client
+cd slipstream-client
+git fetch --force --depth=1 origin "$REF"
+git checkout --detach FETCH_HEAD
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[relay]'
+
+printf '["%s"]\n' "$HELPER_URL" > helpers.json
+SLIPSTREAM_HELPERS=helpers.json slipstream-coordinator \
+  > /tmp/slipstream-coordinator.log 2>&1 &
+export SLIPSTREAM_COORDINATOR=http://127.0.0.1:8000
+
+slipstream --version
+curl --fail "$SLIPSTREAM_COORDINATOR/helpers"
 ```
 
-If this works, you've proven the pipeline end-to-end. Now run the real benchmark.
+For the normal product comparison, leave `SLIPSTREAM_RELAY_CRYPTO=off` or use
+the policy you actually plan to ship. If testing application-layer relay
+encryption, install the `relay` extra on both ends and set
+`SLIPSTREAM_RELAY_CRYPTO=required`; a negotiation problem must then stop the
+transfer instead of silently falling back to plaintext.
 
----
+## 5. Qualify the source
 
-## Step 6: Run the benchmark (20 minutes)
+Use a large, immutable, publicly retrievable object. Check the URL on the day
+of the run; mirror paths and point releases change. The current Ubuntu Server
+LTS download is listed on [Canonical's official download page](https://ubuntu.com/download/server),
+but a CDN-served Ubuntu image may be a poor topology test.
 
 ```bash
-# (Optional) Install aria2c for a third comparison point
-brew install aria2    # macOS
-# apt-get install aria2   # Linux
+export URL='https://origin.example/path/large-immutable-object'
 
-# Run with 3 trials against a Japan-hosted kernel mirror
-python bench/benchmark.py \
-    https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz \
-    --methods curl,aria2c,slipstream \
-    --trials 3 \
-    --out bench/out/tokyo-v1
+curl --fail --silent --show-error --head "$URL"
+curl --fail --silent --show-error \
+  -H 'Range: bytes=0-0' -D - -o /dev/null "$URL"
 ```
 
-This downloads the file 9 times total (3 methods × 3 trials). A 130 MB file at 50 Mbps takes ~20s × 9 = ~3 min per URL. Plan ~20 min for a thorough run on a few URLs.
+The range request should return `206`, an exact `Content-Range`, and a stable
+strong `ETag` or `Last-Modified`. Slipstream deliberately avoids parallel
+range assembly when it cannot bind chunks to one source version unless the
+caller supplies a trusted whole-file `--sha256`.
 
-Results:
-- `bench/out/tokyo-v1.md` — human-readable report (publish this)
-- `bench/out/tokyo-v1.json` — raw traces (for charts, future runs)
-
----
-
-## Step 7: Sanity-check the report
-
-Open `bench/out/tokyo-v1.md`. Before publishing anything, confirm:
-
-- [ ] **Integrity check section says ✅ for every URL.** If SHAs mismatch across methods, something is wrong — do not publish.
-- [ ] **curl Mbps is much lower than slipstream Mbps.** If they're equal, the helper is either (a) colocated with you, (b) too far from the source, or (c) the source is already CDN-fronted near you. Re-pick URL or helper region.
-- [ ] **Median across 3 trials is consistent.** If one trial is 5x the others, you're seeing caching or jitter — bump `--trials 5`.
-- [ ] **Reported throughput ≤ your home downlink.** If you see 2 Gbps on a 1 Gbps plan, the math is wrong somewhere (unlikely, but check).
-
----
-
-## Step 8: Publish
-
-Put the markdown report in the repo at `bench/reports/YYYY-MM-DD.md` and commit it. Push. The report now has:
-
-- Git-verifiable provenance (timestamps, your hostname, exact command invoked)
-- Full raw data (JSON sidecar) so anyone can re-analyze
-- SHA-256 integrity proof that all methods produced identical bytes
-
-When you post to Hacker News or share with Hugging Face maintainers, link directly to the markdown report. Lead with the number ("4.2x faster on Tokyo→Montreal 130 MB download") and link as evidence.
-
----
-
-## Optional: multi-region, multi-URL sweep
-
-For a more defensible writeup, launch 3 helpers in different regions (Tokyo, Frankfurt, Sydney) and benchmark several URLs:
+Before timing, run one transfer through each path to catch configuration
+errors. Do not include these in results:
 
 ```bash
-cat > helpers.json <<EOF
-[
-    "http://<tokyo-ip>:8001",
-    "http://<frankfurt-ip>:8001",
-    "http://<sydney-ip>:8001"
-]
-EOF
-
-python bench/benchmark.py \
-    https://ftp.riken.jp/Linux/kernel.org/linux/kernel/v6.x/linux-6.1.tar.xz \
-    https://ftp.heanet.ie/mirrors/ubuntu-releases/24.04/ubuntu-24.04.1-live-server-amd64.iso \
-    https://mirror.aarnet.edu.au/pub/ubuntu/releases/24.04/ubuntu-24.04.1-live-server-amd64.iso \
-    --methods curl,slipstream \
-    --trials 5 \
-    --out bench/out/multi-region
+slipstream "$URL" --mode direct -o /tmp/direct-smoke.bin
+slipstream "$URL" --mode helpers --probe-helpers -o /tmp/helper-smoke.bin
+cmp /tmp/direct-smoke.bin /tmp/helper-smoke.bin
+rm -f /tmp/direct-smoke.bin /tmp/helper-smoke.bin
 ```
 
-This answers a stronger question: "for *any* corner of the internet, is slipstream faster?"
+## 6. Run the product benchmark
 
----
+Use at least five trials. The default Balanced Auto policy is the product being
+measured; it is allowed to skip a relay when direct is already sufficient.
 
-## Tearing it down
+```bash
+export SLIPSTREAM_DOWNLINK_CAP_MBPS=110  # replace with your measured link
+unset SLIPSTREAM_ARGS
 
-Oracle's Always Free tier is free forever, but idle ARM instances can be reclaimed. Options:
+python bench/benchmark.py "$URL" \
+  --methods curl,slipstream \
+  --trials 5 \
+  --out bench/out/balanced-auto
+```
 
-- **Keep it running** — it costs you nothing and serves as a permanent helper.
-- **Stop it** — from the console, instance → **Stop**. You keep the IP assignment.
-- **Terminate it** — destroys the VM completely. Do this if you don't plan to use it.
+Then run a diagnostic helper-only series. Keep it separate from the product
+claim so a forced topology is never presented as the default behavior:
 
-No credit card will be charged as long as you stay within Always Free limits.
+```bash
+export SLIPSTREAM_ARGS='--mode helpers --probe-helpers'
+python bench/benchmark.py "$URL" \
+  --methods curl,slipstream \
+  --trials 5 \
+  --out bench/out/helper-only
+unset SLIPSTREAM_ARGS
+```
+
+The harness writes Markdown, JSON, and CSV sidecars. It hashes each successful
+artifact and deletes the temporary file after measurement.
+
+## 7. Review before publishing
+
+- All successful methods for a URL must have the same SHA-256. A mismatch
+  invalidates the run.
+- Publish median, dispersion, failures, and all raw trials—not only the fastest
+  sample.
+- Keep cold-cache and warm-cache runs separate.
+- Treat the first trial as evidence, not disposable noise. If it differs,
+  explain DNS, TLS, Machine wake-up, or cache state explicitly.
+- Report both Balanced Auto and forced helper-only results.
+- Throughput above the measured client link is a red flag.
+- Do not discard URLs where Slipstream loses; explain the topology and planner
+  decision.
+- Redact signed URL queries and credentials before publishing commands or logs.
+
+Commit the `.md`, `.json`, and `.csv` result files together under a dated
+directory such as `bench/reports/2026-07-13/`. Include `git rev-parse HEAD` and
+the helper ref in the report notes.
+
+## 8. Tear down and check billing
+
+Stop or delete paid resources when the experiment ends, then inspect the
+provider's billing dashboard. At OCI, Always Free eligibility does not make
+capacity guaranteed, and idle instances may be reclaimed under Oracle's
+current terms. At Fly.io, there is no general free tier for new accounts; see
+Fly's [current cost-management guide](https://fly.io/docs/about/cost-management/).

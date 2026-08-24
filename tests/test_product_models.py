@@ -11,8 +11,8 @@ from slipstream.product import (
 )
 
 
-def test_product_models_expose_default_turbo() -> None:
-    assert DEFAULT_PRODUCT_MODEL == "turbo"
+def test_product_models_expose_balanced_default_and_turbo_option() -> None:
+    assert DEFAULT_PRODUCT_MODEL == "balanced"
     assert "turbo" in PRODUCT_MODELS
     payload = product_models_payload()
     assert any(model["id"] == "turbo" for model in payload)
@@ -29,6 +29,20 @@ def test_turbo_uses_setup_aware_auto_downloads() -> None:
     assert options.mode == "auto"
     assert options.planner is True
     assert options.force_probe is False
+    assert options.allow_fast_direct_skip is False
+
+
+def test_balanced_keeps_fast_direct_skip() -> None:
+    options = resolve_download_options(
+        product_model="balanced",
+        requested_mode="auto",
+        requested_planner=True,
+        requested_max_helpers=0,
+    )
+
+    assert options.mode == "auto"
+    assert options.planner is True
+    assert options.allow_fast_direct_skip is True
 
 
 def test_explicit_probe_helpers_still_forces_helper_probe() -> None:
@@ -41,6 +55,7 @@ def test_explicit_probe_helpers_still_forces_helper_probe() -> None:
     )
 
     assert options.force_probe is True
+    assert options.allow_fast_direct_skip is False
 
 
 def test_explicit_direct_mode_wins_over_default_product_model() -> None:
@@ -53,6 +68,7 @@ def test_explicit_direct_mode_wins_over_default_product_model() -> None:
 
     assert options.mode == "direct"
     assert options.force_probe is False
+    assert options.allow_fast_direct_skip is False
 
 
 def test_unknown_product_model_normalizes_to_default() -> None:

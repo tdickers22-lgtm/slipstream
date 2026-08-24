@@ -38,8 +38,10 @@ def sign_manifest(manifest: dict, key: bytes | None = None) -> dict:
     return manifest
 
 
-def verify_manifest_signature(manifest: dict, key: bytes | None = None) -> bool:
+def verify_manifest_signature(manifest: object, key: bytes | None = None) -> bool:
     """Return True when the manifest signature is valid or signing is disabled."""
+    if not isinstance(manifest, dict):
+        return False
     secret = manifest_signing_key() if key is None else key
     if not secret:
         return True

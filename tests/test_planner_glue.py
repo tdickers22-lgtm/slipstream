@@ -6,9 +6,12 @@ import asyncio
 from pathlib import Path
 
 import httpx
+import pytest
 
 from slipstream.engine.planner_glue import (
+    LaneRetiredError,
     _activate_standby_direct_if_needed,
+    await_lane_operation,
     build_device_context,
     direct_standby_from_result,
     plan_to_engine_lanes,
@@ -53,6 +56,31 @@ def test_build_device_context_populates_basic_fields() -> None:
     assert isinstance(ctx, DeviceContext)
     assert ctx.hostname
     assert ctx.os
+
+
+def test_lane_retirement_cancels_inflight_operation_promptly() -> None:
+    cancelled = False
+
+    async def go() -> None:
+        lane = Lane(kind="helper", label="slow", helper_url="https://slow.example")
+
+        async def operation() -> None:
+            nonlocal cancelled
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled = True
+
+        task = asyncio.create_task(
+            await_lane_operation(operation, lane, poll_interval_s=0.001)
+        )
+        await asyncio.sleep(0.01)
+        lane.active = False
+        with pytest.raises(LaneRetiredError, match="retired in flight"):
+            await task
+
+    asyncio.run(go())
+    assert cancelled
 
 
 def test_direct_standby_from_result_arms_direct_fallback() -> None:
@@ -124,11 +152,12 @@ def test_update_priors_from_lanes_writes_measurements(tmp_path: Path) -> None:
     assert helper_prior is not None and helper_prior.mbps > 0
 
 
-def test_report_helper_outcomes_posts_remote_helper_only() -> None:
-    seen: list[dict] = []
+def test_report_helper_outcomes_posts_remote_helper_only(monkeypatch) -> None:
+    seen: list[tuple[dict, str | None]] = []
+    monkeypatch.setenv("SLIPSTREAM_COORDINATOR_TOKEN", "control-token")
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(json_payload(request))
+        seen.append((json_payload(request), request.headers.get("authorization")))
         return httpx.Response(200, request=request, json={"ok": True})
 
     async def go() -> None:
@@ -153,10 +182,12 @@ def test_report_helper_outcomes_posts_remote_helper_only() -> None:
     asyncio.run(go())
 
     assert len(seen) == 1
-    assert seen[0]["url"] == "https://h1.example"
-    assert seen[0]["success"] is True
-    assert seen[0]["destination"] == "https://origin.example/file"
-    assert seen[0]["mbps"] > 0
+    payload, authorization = seen[0]
+    assert payload["url"] == "https://h1.example"
+    assert payload["success"] is True
+    assert payload["destination"] == "https://origin.example"
+    assert payload["mbps"] > 0
+    assert authorization == "Bearer control-token"
 
 
 def json_payload(request: httpx.Request) -> dict:

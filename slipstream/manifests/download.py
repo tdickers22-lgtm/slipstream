@@ -9,7 +9,7 @@ from pathlib import Path
 from ..constants import MANIFEST_VERSION
 from ..errors import DownloadError
 from ..models import Lane, RangeChunk, SourceInfo
-from ..utils import hash_file_range, utc_now
+from ..utils import hash_file_range, open_private_binary, utc_now
 from .signing import atomic_write_manifest, verify_manifest_signature
 
 
@@ -47,7 +47,7 @@ def make_manifest(source: SourceInfo, chunk_size: int, chunks: list[RangeChunk])
     }
 
 
-def manifest_is_compatible(manifest: dict, source: SourceInfo) -> bool:
+def manifest_is_compatible(manifest: object, source: SourceInfo) -> bool:
     """True when a stored manifest still matches ``source``.
 
     URL and size are necessary but not sufficient: a source can replace an
@@ -55,14 +55,56 @@ def manifest_is_compatible(manifest: dict, source: SourceInfo) -> bool:
     available, require them to match so resume cannot splice old completed
     chunks into a new object.
     """
-    return (
+    return isinstance(manifest, dict) and (
         verify_manifest_signature(manifest)
         and manifest.get("version") == MANIFEST_VERSION
         and manifest.get("url") == source.final_url
         and manifest.get("size") == source.size
         and _validators_match(manifest, source)
-        and isinstance(manifest.get("chunks"), list)
+        and manifest_chunks_are_valid(manifest, source.size)
     )
+
+
+def manifest_chunks_are_valid(manifest: object, size: int) -> bool:
+    """Return whether chunks are one exact, non-overlapping partition."""
+    if not isinstance(manifest, dict):
+        return False
+    raw = manifest.get("chunks")
+    if not isinstance(raw, list) or size < 0:
+        return False
+    if size == 0:
+        return raw == []
+    if not raw or type(manifest.get("chunk_size")) is not int or manifest["chunk_size"] <= 0:
+        return False
+
+    try:
+        ordered = sorted(raw, key=lambda item: item["index"])
+    except (KeyError, TypeError):
+        return False
+    next_start = 0
+    for expected_index, item in enumerate(ordered):
+        if not isinstance(item, dict):
+            return False
+        index = item.get("index")
+        start = item.get("start")
+        end = item.get("end")
+        if any(type(value) is not int for value in (index, start, end)):
+            return False
+        if index != expected_index or start != next_start or end < start or end >= size:
+            return False
+        status = item.get("status")
+        if status not in {"pending", "done"}:
+            return False
+        if status == "done" and manifest.get("operation") != "upload":
+            digest = item.get("sha256")
+            if (
+                not isinstance(digest, str)
+                or len(digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in digest.lower())
+            ):
+                return False
+        next_start = end + 1
+    return next_start == size
 
 
 def _validators_match(manifest: dict, source: SourceInfo) -> bool:
@@ -80,6 +122,9 @@ def _validators_match(manifest: dict, source: SourceInfo) -> bool:
 
 def chunks_from_manifest(manifest: dict, only_pending: bool = False) -> list[RangeChunk]:
     """Reconstruct RangeChunk objects from a manifest, sorted by index."""
+    size = manifest.get("size")
+    if type(size) is not int or not manifest_chunks_are_valid(manifest, size):
+        raise DownloadError("manifest chunk layout is invalid")
     chunks: list[RangeChunk] = []
     for item in sorted(manifest.get("chunks", []), key=lambda x: int(x["index"])):
         if only_pending and item.get("status") == "done":
@@ -129,11 +174,11 @@ def prepare_resume_state(
 
     if manifest is None:
         manifest = make_manifest(source, chunk_size, requested_chunks)
-        with open(tmp, "wb") as f:
+        with open_private_binary(tmp, "wb") as f:
             f.truncate(source.size)
         atomic_write_manifest(manifest_path, manifest)
     else:
-        with open(tmp, "r+b") as f:
+        with open_private_binary(tmp, "r+b") as f:
             f.truncate(source.size)
 
     completed_bytes = 0
@@ -181,13 +226,19 @@ async def mark_chunk_done(
     lane: Lane,
 ) -> None:
     """Mark a chunk as completed and persist the manifest atomically."""
+    if len(sha256) != 64 or any(ch not in "0123456789abcdef" for ch in sha256.lower()):
+        raise DownloadError("completed chunk SHA-256 is invalid")
     async with manifest_lock:
+        found = False
         for item in manifest["chunks"]:
             if int(item["index"]) == chunk.index:
                 item["status"] = "done"
                 item["sha256"] = sha256
                 item["lane"] = lane.id
                 item["completed_at"] = utc_now()
+                found = True
                 break
+        if not found:
+            raise DownloadError(f"chunk {chunk.index} is absent from the manifest")
         manifest["updated_at"] = utc_now()
         atomic_write_manifest(manifest_path, manifest)

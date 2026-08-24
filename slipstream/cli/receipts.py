@@ -26,7 +26,11 @@ def receipts_cli_main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     if args.command != "verify":
         return
-    result = verify_receipt(Path(args.receipt))
+    try:
+        result = verify_receipt(Path(args.receipt))
+    except (OSError, ValueError) as exc:
+        print(f"error: could not read receipt: {exc}", file=sys.stderr)
+        sys.exit(2)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

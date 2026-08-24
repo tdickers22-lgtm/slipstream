@@ -280,6 +280,7 @@ def dashboard_html() -> str:
     .status-badge.running { background: var(--green-soft); color: var(--green); }
     .status-badge.failed, .status-badge.cancelled { background: #fae8e6; color: var(--red); }
     .status-badge.paused { background: #fff4d6; color: var(--amber); }
+    .status-badge.reserved { background: #e8eefb; color: #315ea8; }
     .empty {
       margin: 16px;
       border: 1px dashed var(--line);
@@ -431,7 +432,18 @@ def dashboard_html() -> str:
   </main>
 
   <script>
-    const state = { model: "turbo", models: [], tab: "download" };
+    function bootstrapToken() {
+      const fragment = new URLSearchParams(window.location.hash.slice(1));
+      const supplied = (fragment.get("token") || "").trim();
+      if (supplied) {
+        window.sessionStorage.setItem("slipstreamDaemonToken", supplied);
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+        return supplied;
+      }
+      return (window.sessionStorage.getItem("slipstreamDaemonToken") || "").trim();
+    }
+
+    const state = { model: "balanced", models: [], tab: "download", token: bootstrapToken() };
     const $ = (id) => document.getElementById(id);
 
     function setToast(message) {
@@ -470,7 +482,9 @@ def dashboard_html() -> str:
     }
 
     async function api(path, options = {}) {
-      const resp = await fetch(path, options);
+      const headers = new Headers(options.headers || {});
+      if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+      const resp = await fetch(path, { ...options, headers });
       if (!resp.ok) {
         let message = await resp.text();
         try {
@@ -570,6 +584,22 @@ def dashboard_html() -> str:
             await refreshJobs();
           });
           actions.appendChild(cancel);
+        }
+        if (job.status === "reserved") {
+          const commit = el("button", "secondary", "Commit");
+          commit.type = "button";
+          commit.addEventListener("click", async () => {
+            await api(`/downloads/${job.id}/commit`, { method: "POST" });
+            await refreshJobs();
+          });
+          actions.appendChild(commit);
+          const abort = el("button", "danger", "Cancel reservation");
+          abort.type = "button";
+          abort.addEventListener("click", async () => {
+            await api(`/downloads/${job.id}/reservation`, { method: "DELETE" });
+            await refreshJobs();
+          });
+          actions.appendChild(abort);
         }
         if (actions.childNodes.length) item.appendChild(actions);
         root.appendChild(item);
@@ -748,9 +778,18 @@ def dashboard_html() -> str:
     });
 
     async function boot() {
+      if (!state.token) {
+        state.token = (window.prompt(
+          "Slipstream daemon token (see ~/.slipstream/daemon.token):",
+          ""
+        ) || "").trim();
+        if (state.token) {
+          window.sessionStorage.setItem("slipstreamDaemonToken", state.token);
+        }
+      }
       const modelData = await api("/models");
       state.models = modelData.models || [];
-      state.model = modelData.default || "turbo";
+      state.model = modelData.default || "balanced";
       renderModels();
       await Promise.all([refreshHealth(), refreshJobs(), refreshPeers()]);
       renderPeers([], "discovered", true);

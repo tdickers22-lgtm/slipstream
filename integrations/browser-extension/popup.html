@@ -84,7 +84,7 @@
 <body>
   <main>
     <h1>Slipstream</h1>
-    <p>Auto-handoff browser downloads to the local daemon after the daemon accepts the job.</p>
+    <p>Auto-handoff browser downloads after the local daemon verifies it can read the URL.</p>
     <label class="switch">
       <span>Download hook</span>
       <input id="enabled" type="checkbox">
@@ -100,6 +100,8 @@
     </select>
     <label for="daemon">Daemon URL</label>
     <input id="daemon" type="url" spellcheck="false">
+    <label for="token">Daemon token</label>
+    <input id="token" type="password" spellcheck="false" autocomplete="off">
     <button id="test" class="secondary">Test Daemon</button>
     <button id="open">Open Dashboard</button>
     <div id="status" class="status"></div>

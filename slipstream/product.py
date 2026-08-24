@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-DEFAULT_PRODUCT_MODEL = "turbo"
+DEFAULT_PRODUCT_MODEL = "balanced"
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class ProductModel:
     mode: str
     planner: bool = True
     force_probe: bool = False
+    allow_fast_direct_skip: bool = True
     max_helpers: int = 0
     badge: str = ""
     use_case: str = ""
@@ -29,6 +30,7 @@ class EffectiveDownloadOptions:
     mode: str
     planner: bool
     force_probe: bool
+    allow_fast_direct_skip: bool
     max_helpers: int
 
 
@@ -36,8 +38,9 @@ PRODUCT_MODELS: dict[str, ProductModel] = {
     "turbo": ProductModel(
         id="turbo",
         name="Turbo Auto",
-        summary="Pick the fastest setup-aware plan, skipping helper probes when direct is enough.",
+        summary="Probe available lanes and pick the fastest setup-aware plan.",
         mode="auto",
+        allow_fast_direct_skip=False,
         badge="fastest",
         use_case="Default for browser handoff and big public downloads.",
     ),
@@ -52,11 +55,11 @@ PRODUCT_MODELS: dict[str, ProductModel] = {
     "latency": ProductModel(
         id="latency",
         name="Latency First",
-        summary="Prefer low-startup plans and cap helper fanout unless a relay is clearly better.",
+        summary="Cap relay fanout at two so setup stays bounded while the planner chooses lanes.",
         mode="auto",
         max_helpers=2,
         badge="snappy",
-        use_case="Best when click-to-first-byte matters more than maximum throughput.",
+        use_case="Useful when bounded setup cost matters more than maximum relay fanout.",
     ),
     "relay": ProductModel(
         id="relay",
@@ -70,11 +73,11 @@ PRODUCT_MODELS: dict[str, ProductModel] = {
     "hybrid": ProductModel(
         id="hybrid",
         name="Hybrid Mesh",
-        summary="Force direct plus the best helper and peer lanes into the planner.",
+        summary="Probe direct and relay candidates; the planner may choose any safe subset.",
         mode="hybrid",
         force_probe=True,
         badge="max lanes",
-        use_case="Useful for WAN experiments and multi-lane benchmarking.",
+        use_case="Useful for WAN experiments where every lane class should be considered.",
     ),
     "direct": ProductModel(
         id="direct",
@@ -89,7 +92,7 @@ PRODUCT_MODELS: dict[str, ProductModel] = {
 
 
 def normalize_product_model(value: str | None) -> str:
-    """Return a known product model id, defaulting to Turbo."""
+    """Return a known product model id, defaulting to Balanced Auto."""
     key = (value or DEFAULT_PRODUCT_MODEL).strip().lower()
     return key if key in PRODUCT_MODELS else DEFAULT_PRODUCT_MODEL
 
@@ -120,5 +123,6 @@ def resolve_download_options(
         mode=mode,
         planner=bool(requested_planner and model.planner),
         force_probe=force_probe,
+        allow_fast_direct_skip=bool(model.allow_fast_direct_skip and mode == "auto"),
         max_helpers=max_helpers,
     )

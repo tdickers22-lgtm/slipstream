@@ -31,7 +31,23 @@ def test_advertisement_rejects_public_surprise() -> None:
     assert parse_advertisement(payload, "8.8.8.8") is None
 
 
+def test_advertisement_rejects_different_private_host_than_udp_sender() -> None:
+    payload = build_advertisement("http://192.168.1.99:8001", name="spoofed")
+    assert parse_advertisement(payload, "192.168.1.20") is None
+
+
+def test_advertisement_rejects_embedded_credentials() -> None:
+    payload = (
+        b'{"type":"slipstream.peer.v1",'
+        b'"url":"http://secret@192.168.1.20:8001"}'
+    )
+    assert parse_advertisement(payload, "192.168.1.20") is None
+
+
 def test_daemon_discover_endpoint_uses_discovery(monkeypatch) -> None:
+    token = "test-daemon-token-that-is-longer-than-32-bytes"
+    monkeypatch.setenv("SLIPSTREAM_DAEMON_TOKEN", token)
+
     async def fake_discover_peers(timeout_s: float):
         assert timeout_s == 0.5
         return [
@@ -44,7 +60,11 @@ def test_daemon_discover_endpoint_uses_discovery(monkeypatch) -> None:
 
     monkeypatch.setattr(daemon_module, "discover_peers", fake_discover_peers)
     client = TestClient(daemon_module.app)
-    resp = client.get("/peers/discover", params={"timeout_s": 0.5})
+    resp = client.get(
+        "/peers/discover",
+        params={"timeout_s": 0.5},
+        headers={"Authorization": f"Bearer {token}"},
+    )
     assert resp.status_code == 200
     assert resp.json()["peers"] == [
         advertisement_to_json(

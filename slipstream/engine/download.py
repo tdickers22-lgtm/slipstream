@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import stat
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 from tqdm import tqdm
@@ -21,11 +23,16 @@ from ..constants import (
     SKIP_HELPERS_DIRECT_MBPS_FLOOR,
     SKIP_HELPERS_FILE_SIZE_CEILING,
     STREAM_CHUNK_SIZE,
-    relay_crypto_enabled_from_env,
+    relay_crypto_policy_from_env,
 )
-from ..crypto.relay import RelayCryptoError, decrypt_record_stream
+from ..crypto.relay import (
+    RELAY_CRYPTO_VERSION,
+    RelayCryptoError,
+    decrypt_record_stream,
+    relay_request_aad,
+)
 from ..net import make_async_client, parse_bind_addresses
-from ..relay_policy import filter_helper_urls_for_policy
+from ..relay_policy import filter_helper_urls_for_policy, require_https_helpers
 from ..transforms.selective_compression import (
     selective_compression_mode,
     should_prefer_gzip_whole_object,
@@ -39,6 +46,7 @@ from ..manifests.download import (
     prepare_resume_state,
 )
 from ..manifests.receipts import write_download_receipt
+from ..leases import TransferLease, TransferLeaseError
 from ..models import DirectProbe, HelperProbe, Lane, RangeChunk, SourceInfo
 from ..peers import PeerRegistry, probe_peer
 from ..planner import (
@@ -56,11 +64,24 @@ from ..planner.core import (
 from ..planner.models import Direction, LaneCapability
 from ..probes.direct import probe_direct
 from ..probes.helpers import select_helpers
-from ..probes.source import resolve_source
+from ..probes.source import (
+    SOURCE_CONTENT_RANGE_HEADER,
+    SOURCE_CHANGED_HEADER,
+    SOURCE_ETAG_HEADER,
+    SOURCE_LAST_MODIFIED_HEADER,
+    parse_content_range,
+    resolve_source,
+    source_condition_headers,
+    strong_etag,
+    validate_source_validators,
+)
 from ..scoring import choose_lanes
 from ..telemetry import Event, EventKind, get_emitter
+from ..utils import hash_file, open_private_binary, url_origin, write_file_at
 from .relay_fetch import RelayFetchContext
 from .planner_glue import (
+    LaneRetiredError,
+    await_lane_operation,
     build_device_context,
     default_priors,
     direct_standby_from_result,
@@ -80,6 +101,10 @@ LARGE_HELPER_PROBE_BYTES = 512 * KIB
 HUGE_HELPER_PROBE_BYTES = 1 * MIB
 LARGE_HELPER_PROBE_THRESHOLD = 512 * MIB
 HUGE_HELPER_PROBE_THRESHOLD = 1024 * MIB
+
+
+class SourceChangedError(DownloadError):
+    """The resolved representation changed after transfer planning began."""
 
 
 async def fetch_range_once(
@@ -121,6 +146,7 @@ async def fetch_range_once(
         end,
         secret,
         whole_file=whole_file,
+        source_size=source_size,
         source_etag=source_etag,
         source_last_modified=source_last_modified,
     )
@@ -136,13 +162,55 @@ async def fetch_range_once(
     cache_hit = False
     try:
         async with client.stream(
-            "GET", request_url, params=params, headers=headers, timeout=FETCH_TIMEOUT
+            "GET",
+            request_url,
+            params=params,
+            headers=headers,
+            timeout=FETCH_TIMEOUT,
+            follow_redirects=False,
         ) as r:
-            r.raise_for_status()
+            if (
+                lane.kind in ("helper", "peer")
+                and r.headers.get(SOURCE_CHANGED_HEADER) == "1"
+            ):
+                raise SourceChangedError(
+                    f"{lane.label}: helper reported that the source representation changed"
+                )
             if require_partial and r.status_code != 206:
+                if headers.get("If-Range") and r.status_code in {200, 412}:
+                    raise SourceChangedError(
+                        "source changed after it was resolved "
+                        f"(conditional range returned HTTP {r.status_code})"
+                    )
+                r.raise_for_status()
                 raise DownloadError(f"direct range returned HTTP {r.status_code}")
+            if (
+                lane.kind == "direct"
+                and not require_partial
+                and headers.get("If-Match", headers.get("If-Unmodified-Since"))
+                and r.status_code == 412
+            ):
+                raise SourceChangedError(
+                    "source changed after it was resolved (conditional GET failed)"
+                )
+            r.raise_for_status()
+            _validate_download_response(
+                r,
+                lane,
+                start,
+                end,
+                source_size,
+                source_etag,
+                source_last_modified,
+            )
             cache_hit = r.headers.get("x-slipstream-cache", "").upper() == "HIT"
-            enc = r.headers.get("x-slipstream-enc", "").lower() == "v1"
+            enc_version = r.headers.get("x-slipstream-enc", "").strip().lower()
+            if enc_version and enc_version != RELAY_CRYPTO_VERSION:
+                raise DownloadError(
+                    f"{lane.label}: unsupported relay encryption version "
+                    f"{enc_version!r}"
+                )
+            enc = enc_version == RELAY_CRYPTO_VERSION
             if sess and not enc:
                 raise DownloadError(
                     f"{lane.label}: relay crypto enabled but helper returned plaintext "
@@ -167,16 +235,25 @@ async def fetch_range_once(
 
             if enc and sess is not None:
                 try:
+                    aad_context = relay_request_aad(
+                        source_url,
+                        start,
+                        end,
+                        source_etag,
+                        source_last_modified,
+                    )
                     async for data in decrypt_record_stream(
                         r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE),
                         sess.aes_key,
                         expected_plaintext=expected,
+                        aad_context=aad_context,
+                        seen_initial_nonces=sess.seen_initial_nonces,
                     ):
                         if received + len(data) > expected:
                             raise DownloadError(
                                 f"long read from {lane.label}: got more than {expected} bytes"
                             )
-                        os.pwrite(fd, data, pos)
+                        write_file_at(fd, data, pos)
                         hasher.update(data)
                         pos += len(data)
                         received += len(data)
@@ -189,7 +266,7 @@ async def fetch_range_once(
                         raise DownloadError(
                             f"long read from {lane.label}: got more than {expected} bytes"
                         )
-                    os.pwrite(fd, data, pos)
+                    write_file_at(fd, data, pos)
                     hasher.update(data)
                     pos += len(data)
                     received += len(data)
@@ -199,7 +276,7 @@ async def fetch_range_once(
             raise DownloadError(
                 f"short read from {lane.label}: got {received} of {expected} bytes"
             )
-    except (httpx.HTTPError, DownloadError, OSError):
+    except (httpx.HTTPError, DownloadError, OSError, asyncio.CancelledError):
         if received:
             progress.update(-received)
         raise
@@ -213,6 +290,7 @@ def _lane_request(
     end: int,
     secret: str,
     whole_file: bool = False,
+    source_size: int | None = None,
     source_etag: str | None = None,
     source_last_modified: str | None = None,
 ) -> tuple[str, dict | None, dict, bool]:
@@ -223,6 +301,8 @@ def _lane_request(
         peer_secret = _secret_for_lane(lane, secret)
         headers = {"Authorization": f"Bearer {peer_secret}"} if peer_secret else {}
         params: dict[str, int | str] = {"url": source_url, "start": start, "end": end}
+        if source_size is not None:
+            params["size"] = source_size
         if source_etag:
             params["etag"] = source_etag
         if source_last_modified:
@@ -237,9 +317,82 @@ def _lane_request(
         # Phase 2.7.2: single-chunk direct that covers the whole file - send a
         # plain GET like curl does. Some servers deliver 200 OK materially
         # faster than the semantically-equivalent 206 Partial Content.
-        return source_url, None, {"Accept-Encoding": "identity"}, False
-    headers = {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"}
+        headers = {
+            "Accept-Encoding": "identity",
+            **source_condition_headers(
+                source_etag, source_last_modified, range_request=False
+            ),
+        }
+        return source_url, None, headers, False
+    headers = {
+        "Range": f"bytes={start}-{end}",
+        "Accept-Encoding": "identity",
+        **source_condition_headers(source_etag, source_last_modified, range_request=True),
+    }
     return source_url, None, headers, True
+
+
+def _validate_download_response(
+    response: httpx.Response,
+    lane: Lane,
+    expected_start: int,
+    expected_end: int,
+    expected_total: int | None,
+    expected_etag: str | None,
+    expected_last_modified: str | None,
+) -> None:
+    """Validate response placement and identity before writing any bytes."""
+    if lane.kind in ("helper", "peer"):
+        range_value = response.headers.get(SOURCE_CONTENT_RANGE_HEADER)
+        if range_value is None:
+            raise DownloadError(
+                f"{lane.label}: helper did not provide source range proof; "
+                "upgrade the helper before using it for downloads"
+            )
+        range_header = SOURCE_CONTENT_RANGE_HEADER
+        etag_header = SOURCE_ETAG_HEADER
+        last_modified_header = SOURCE_LAST_MODIFIED_HEADER
+    elif response.status_code == 206:
+        range_value = response.headers.get("Content-Range")
+        range_header = "Content-Range"
+        etag_header = "ETag"
+        last_modified_header = "Last-Modified"
+    else:
+        range_value = None
+        range_header = "Content-Range"
+        etag_header = "ETag"
+        last_modified_header = "Last-Modified"
+
+    if range_value is not None:
+        try:
+            actual_start, actual_end, actual_total = parse_content_range(range_value)
+        except DownloadError as e:
+            raise DownloadError(f"{lane.label}: {e}") from e
+        if (actual_start, actual_end) != (expected_start, expected_end):
+            raise DownloadError(
+                f"{lane.label}: {range_header} mismatch: requested bytes "
+                f"{expected_start}-{expected_end}, got "
+                f"{actual_start}-{actual_end}/{actual_total}"
+            )
+        if expected_total is not None and actual_total != expected_total:
+            raise SourceChangedError(
+                f"source size changed: expected {expected_total} bytes, "
+                f"got {actual_total}"
+            )
+    elif response.status_code == 206:
+        # A 206 without Content-Range is never safe to place in a sparse file.
+        raise DownloadError(f"{lane.label}: invalid or missing Content-Range")
+
+    try:
+        validate_source_validators(
+            response.headers,
+            expected_etag,
+            expected_last_modified,
+            etag_header=etag_header,
+            last_modified_header=last_modified_header,
+        )
+    except DownloadError as e:
+        raise SourceChangedError(str(e)) from e
 
 
 def _secret_for_lane(lane: Lane, default_secret: str) -> str:
@@ -293,12 +446,22 @@ async def _worker_loop(
         try:
             chunk.attempts += 1
             t0 = time.perf_counter()
-            sha256, cache_hit = await fetch_range_once(
-                client, lane, source_url, chunk.start, chunk.end, fd, secret, progress,
-                source_size=source_size,
-                source_etag=source_etag,
-                source_last_modified=source_last_modified,
-                relay_ctx=relay_ctx,
+            sha256, cache_hit = await await_lane_operation(
+                lambda: fetch_range_once(
+                    client,
+                    lane,
+                    source_url,
+                    chunk.start,
+                    chunk.end,
+                    fd,
+                    secret,
+                    progress,
+                    source_size=source_size,
+                    source_etag=source_etag,
+                    source_last_modified=source_last_modified,
+                    relay_ctx=relay_ctx,
+                ),
+                lane,
             )
             elapsed = time.perf_counter() - t0
             lane.chunks_done += 1
@@ -310,6 +473,18 @@ async def _worker_loop(
                 lane.cache_elapsed_s += elapsed
             await mark_chunk_done(manifest, manifest_path, manifest_lock, chunk, sha256, lane)
             consecutive_failures = 0
+        except LaneRetiredError:
+            chunk.attempts = max(0, chunk.attempts - 1)
+            await queue.put(chunk)
+            warnings.append(f"{lane.label} retired; reassigned in-flight chunk {chunk.index}")
+            return
+        except SourceChangedError as e:
+            lane.errors += 1
+            fatal_errors.append(
+                f"source representation changed while fetching chunk {chunk.index} "
+                f"[{chunk.start}-{chunk.end}]: {e}; restart to resolve the new source"
+            )
+            stop_event.set()
         except (httpx.HTTPError, DownloadError, OSError) as e:
             lane.errors += 1
             consecutive_failures += 1
@@ -467,11 +642,53 @@ async def _fetch_head_bytes(client: httpx.AsyncClient, url: str, n: int) -> byte
     if n <= 0:
         return b""
     headers = {"Range": f"bytes=0-{n - 1}", "Accept-Encoding": "identity"}
-    r = await client.get(url, headers=headers, timeout=FETCH_TIMEOUT, follow_redirects=True)
-    r.raise_for_status()
-    if r.status_code != 206:
+    try:
+        async with client.stream(
+            "GET",
+            url,
+            headers=headers,
+            timeout=FETCH_TIMEOUT,
+            follow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            if response.status_code != 206:
+                return b""
+            sample = bytearray()
+            async for chunk in response.aiter_raw(chunk_size=STREAM_CHUNK_SIZE):
+                if len(sample) + len(chunk) > n:
+                    return b""
+                sample.extend(chunk)
+    except httpx.HTTPError:
         return b""
-    return r.content
+    return bytes(sample) if len(sample) == n else b""
+
+
+def _commit_completed_download(tmp: Path, output: Path, *, overwrite: bool) -> bool:
+    """Atomically expose a completed part without clobbering a surprise file."""
+    try:
+        if not stat.S_ISREG(tmp.lstat().st_mode):
+            raise OSError("completed partial path is no longer a regular file")
+        if overwrite:
+            os.replace(tmp, output)
+        else:
+            # A hard link provides portable no-replace semantics: creation is
+            # atomic and fails if another process created the destination after
+            # our initial existence check.
+            os.link(tmp, output, follow_symlinks=False)
+            tmp.unlink()
+    except FileExistsError:
+        print(
+            f"error: {output} appeared while downloading; completed data remains at {tmp}",
+            file=sys.stderr,
+        )
+        return False
+    except OSError as exc:
+        print(
+            f"error: could not finalize {output}: {exc}; completed data remains at {tmp}",
+            file=sys.stderr,
+        )
+        return False
+    return True
 
 
 async def download_direct_whole(
@@ -481,6 +698,8 @@ async def download_direct_whole(
     force: bool,
     *,
     write_receipt: bool = False,
+    expected_sha256: str | None = None,
+    allow_compression_probe: bool = True,
 ) -> int:
     """Fallback: single streaming GET for sources that do not support ranges."""
     tmp = part_path_for(output)
@@ -488,7 +707,16 @@ async def download_direct_whole(
         tmp.unlink(missing_ok=True)
         manifest_path_for(output).unlink(missing_ok=True)
 
-    cm = selective_compression_mode()
+    transfer_id = new_transfer_id()
+    get_emitter().emit(
+        Event(
+            kind=EventKind.TRANSFER_STARTED,
+            transfer_id=transfer_id,
+            payload={"url": source.final_url, "size": source.size, "mode": "direct"},
+        )
+    )
+
+    cm = selective_compression_mode() if allow_compression_probe else "off"
     stream_headers: dict[str, str] = {}
     gzip_note = ""
     if cm == "off":
@@ -502,10 +730,13 @@ async def download_direct_whole(
             gzip_note = " (selective gzip)"
         else:
             stream_headers["Accept-Encoding"] = "identity"
+    stream_headers.update(
+        source_condition_headers(source.etag, source.last_modified, range_request=False)
+    )
 
     received = 0
     try:
-        with open(tmp, "wb") as f, tqdm(
+        with open_private_binary(tmp, "wb") as f, tqdm(
             total=source.size, unit="B", unit_scale=True, unit_divisor=1024
         ) as progress:
             t_wall0 = time.perf_counter()
@@ -514,9 +745,20 @@ async def download_direct_whole(
                 source.final_url,
                 headers=stream_headers,
                 timeout=FETCH_TIMEOUT,
+                follow_redirects=False,
             ) as r:
                 r.raise_for_status()
-                if "content-length" in r.headers:
+                if r.status_code != 200:
+                    raise DownloadError(
+                        f"direct whole-file GET returned unexpected HTTP {r.status_code}"
+                    )
+                validate_source_validators(
+                    r.headers,
+                    source.etag,
+                    source.last_modified,
+                )
+                content_encoding = r.headers.get("content-encoding", "identity").lower()
+                if content_encoding in {"", "identity"} and "content-length" in r.headers:
                     try:
                         response_size = int(r.headers["content-length"])
                     except ValueError:
@@ -527,6 +769,10 @@ async def download_direct_whole(
                             f"got {response_size}"
                         )
                 async for data in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):
+                    if received + len(data) > source.size:
+                        raise DownloadError(
+                            f"long direct download: got more than {source.size} bytes"
+                        )
                     f.write(data)
                     received += len(data)
                     progress.update(len(data))
@@ -536,9 +782,38 @@ async def download_direct_whole(
     except (httpx.HTTPError, DownloadError, OSError) as e:
         print(f"\nerror: direct download failed: {e}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
+        get_emitter().emit(
+            Event(
+                kind=EventKind.TRANSFER_FAILED,
+                transfer_id=transfer_id,
+                payload={"error": str(e)},
+            )
+        )
         return 1
 
-    tmp.replace(output)
+    if expected_sha256:
+        actual_sha256 = hash_file(tmp)
+        if actual_sha256 != expected_sha256:
+            tmp.unlink(missing_ok=True)
+            print(
+                f"error: downloaded SHA-256 mismatch: expected {expected_sha256}, "
+                f"got {actual_sha256}",
+                file=sys.stderr,
+            )
+            get_emitter().emit(
+                Event(
+                    kind=EventKind.TRANSFER_FAILED,
+                    transfer_id=transfer_id,
+                    payload={"error": "whole-file SHA-256 mismatch"},
+                )
+            )
+            return 1
+
+    if not _commit_completed_download(tmp, output, overwrite=force):
+        return 2
+    effective_mbps = _effective_transfer_mbps(received, wall_s)
+    device = build_device_context()
+    cap_line = _downlink_cap_line(effective_mbps, device.downlink_cap_mbps)
     if write_receipt:
         receipt_path = write_download_receipt(
             output,
@@ -550,7 +825,26 @@ async def download_direct_whole(
         print(f"receipt: {receipt_path}")
     print(
         f"completed in {wall_s:.1f}s wall-clock (direct whole-file GET{gzip_note})\n"
+        f"effective throughput: {effective_mbps:.1f} Mbps{cap_line}\n"
         f"done: {output} ({source.size} bytes, direct)"
+    )
+    get_emitter().emit(
+        Event(
+            kind=EventKind.TRANSFER_COMPLETED,
+            transfer_id=transfer_id,
+            payload={
+                "size": source.size,
+                "wall_time_s": round(wall_s, 3),
+                "effective_mbps": round(effective_mbps, 3),
+                "lanes": [{"label": "direct", "bytes_done": source.size}],
+            },
+        )
+    )
+    record_billing_event(
+        direction="download",
+        bytes_total=source.size,
+        resource_url=source.final_url,
+        transfer_id=transfer_id,
     )
     return 0
 
@@ -559,7 +853,8 @@ async def _fetch_helpers_from_coordinator(
     client: httpx.AsyncClient, coordinator: str, destination: str
 ) -> list[str]:
     r = await client.get(
-        f"{coordinator.rstrip('/')}/helpers", params={"destination": destination}
+        f"{coordinator.rstrip('/')}/helpers",
+        params={"destination": url_origin(destination)},
     )
     r.raise_for_status()
     helpers = r.json().get("helpers", [])
@@ -582,11 +877,13 @@ async def _download_ranged(
     probe_bytes: int,
     skip_probe: bool,
     force_probe: bool,
+    allow_fast_direct_skip: bool,
     max_chunk_attempts: int,
     *,
     use_planner: bool,
     peer_registry: PeerRegistry | None,
     write_receipt: bool = False,
+    expected_sha256: str | None = None,
 ) -> int:
     """Inner body for range-capable downloads (shared by :func:`download`)."""
     try:
@@ -595,13 +892,41 @@ async def _download_ranged(
         print(f"error: {e}", file=sys.stderr)
         return 2
 
+    stable_validator = strong_etag(source.etag) or source.last_modified
+    if source.supports_ranges and not stable_validator and not expected_sha256:
+        if mode == "helpers":
+            print(
+                "error: helpers mode requires a strong ETag, Last-Modified, or "
+                "caller-supplied --sha256 to prevent mixed source versions",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            "source has no stable validator; using one direct request to avoid "
+            "mixing object versions (provide --sha256 to enable ranged lanes)",
+            file=sys.stderr,
+        )
+        return await download_direct_whole(
+            probe,
+            source,
+            output,
+            force,
+            write_receipt=write_receipt,
+            allow_compression_probe=False,
+        )
+
     if not source.supports_ranges:
         if mode == "helpers":
             print("error: helpers mode requires a range-supporting source", file=sys.stderr)
             return 2
         print(f"downloading {source.size / 1e6:.1f} MB via direct path")
         return await download_direct_whole(
-            probe, source, output, force, write_receipt=write_receipt
+            probe,
+            source,
+            output,
+            force,
+            write_receipt=write_receipt,
+            expected_sha256=expected_sha256,
         )
 
     direct_probe_bytes = _direct_probe_bytes_for_size(source.size, probe_bytes)
@@ -673,7 +998,7 @@ async def _download_ranged(
         skip_probe_signal = _best_direct_probe_for_skip(direct_probe, extra_direct_probes)
         skip_reason = (
             ""
-            if force_probe
+            if force_probe or not allow_fast_direct_skip
             else _auto_skip_helpers_reason(
                 mode,
                 source.size,
@@ -689,7 +1014,9 @@ async def _download_ranged(
                 helpers = await _fetch_helpers_from_coordinator(
                     probe, coordinator, source.final_url
                 )
-                helpers = filter_helper_urls_for_policy(helpers)
+                helpers = filter_helper_urls_for_policy(
+                    helpers, coordinator_url=coordinator
+                )
             except (httpx.HTTPError, ValueError) as e:
                 msg = f"coordinator unavailable ({e})"
                 helpers = []
@@ -788,13 +1115,44 @@ async def _download_ranged(
     fastest_probe = max((lane.probe_mbps for lane in lanes), default=0.0)
     actual_chunk_size = choose_chunk_size(source.size, len(lanes), chunk_size, fastest_probe)
     chunks = build_chunks(source.size, actual_chunk_size)
-    tmp, manifest_path, manifest, pending_chunks, completed_bytes, resumed = prepare_resume_state(
-        output, source, actual_chunk_size, chunks, force, resume,
-    )
+    try:
+        tmp, manifest_path, manifest, pending_chunks, completed_bytes, resumed = (
+            prepare_resume_state(
+                output, source, actual_chunk_size, chunks, force, resume
+            )
+        )
+    except (DownloadError, OSError) as exc:
+        print(f"error: could not prepare resumable output: {exc}", file=sys.stderr)
+        return 2
     if not pending_chunks:
-        tmp.replace(output)
+        if expected_sha256:
+            actual_sha256 = hash_file(tmp)
+            if actual_sha256 != expected_sha256:
+                tmp.unlink(missing_ok=True)
+                manifest_path.unlink(missing_ok=True)
+                print(
+                    f"error: resumed SHA-256 mismatch: expected {expected_sha256}, "
+                    f"got {actual_sha256}; partial state discarded",
+                    file=sys.stderr,
+                )
+                return 1
+        if not _commit_completed_download(tmp, output, overwrite=force):
+            return 2
         manifest_path.unlink(missing_ok=True)
         print(f"done: {output} ({source.size} bytes, resumed from complete manifest)")
+        get_emitter().emit(
+            Event(
+                kind=EventKind.TRANSFER_COMPLETED,
+                transfer_id=transfer_id,
+                payload={"size": source.size, "already_complete": True},
+            )
+        )
+        record_billing_event(
+            direction="download",
+            bytes_total=source.size,
+            resource_url=source.final_url,
+            transfer_id=transfer_id,
+        )
         return 0
 
     _print_plan(source, actual_chunk_size, lanes, lane_reason, pending_chunks, manifest)
@@ -807,7 +1165,11 @@ async def _download_ranged(
         labels = ", ".join(lane.label for lane in standby_lanes)
         print(f"standby direct takeover armed: {labels}")
 
-    relay_ctx = RelayFetchContext(relay_crypto_enabled_from_env())
+    relay_crypto_policy = relay_crypto_policy_from_env()
+    relay_ctx = RelayFetchContext(
+        relay_crypto_policy != "off",
+        required=relay_crypto_policy == "required",
+    )
     return await _run_transfer(
         probe, tmp, manifest_path, manifest, lanes, source, secret,
         pending_chunks, completed_bytes, max_chunk_attempts, output, coordinator,
@@ -818,6 +1180,8 @@ async def _download_ranged(
         priors=priors,
         write_receipt=write_receipt,
         relay_ctx=relay_ctx,
+        expected_sha256=expected_sha256,
+        overwrite=force,
     )
 
 
@@ -836,10 +1200,12 @@ async def download(
     force_probe: bool,
     max_chunk_attempts: int,
     *,
+    allow_fast_direct_skip: bool = True,
     use_planner: bool = False,
     peer_registry: PeerRegistry | None = None,
     http_client: httpx.AsyncClient | None = None,
     write_receipt: bool = False,
+    expected_sha256: str | None = None,
 ) -> int:
     """Top-level download entrypoint. Returns a process exit code.
 
@@ -858,47 +1224,63 @@ async def download(
         print(f"error: {output} already exists; pass --force to overwrite", file=sys.stderr)
         return 2
 
+    lease = TransferLease(part_path_for(output))
+    try:
+        lease.acquire()
+    except TransferLeaseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     limits = httpx.Limits(max_connections=200, max_keepalive_connections=100)
-    if http_client is not None:
-        return await _download_ranged(
-            http_client,
-            url,
-            output,
-            coordinator,
-            secret,
-            force,
-            mode,
-            resume,
-            max_helpers,
-            chunk_size,
-            probe_bytes,
-            skip_probe,
-            force_probe,
-            max_chunk_attempts,
-            use_planner=use_planner,
-            peer_registry=peer_registry,
-            write_receipt=write_receipt,
-        )
-    async with httpx.AsyncClient(limits=limits, follow_redirects=True, timeout=30.0) as probe:
-        return await _download_ranged(
-            probe,
-            url,
-            output,
-            coordinator,
-            secret,
-            force,
-            mode,
-            resume,
-            max_helpers,
-            chunk_size,
-            probe_bytes,
-            skip_probe,
-            force_probe,
-            max_chunk_attempts,
-            use_planner=use_planner,
-            peer_registry=peer_registry,
-            write_receipt=write_receipt,
-        )
+    try:
+        if http_client is not None:
+            return await _download_ranged(
+                http_client,
+                url,
+                output,
+                coordinator,
+                secret,
+                force,
+                mode,
+                resume,
+                max_helpers,
+                chunk_size,
+                probe_bytes,
+                skip_probe,
+                force_probe,
+                allow_fast_direct_skip,
+                max_chunk_attempts,
+                use_planner=use_planner,
+                peer_registry=peer_registry,
+                write_receipt=write_receipt,
+                expected_sha256=expected_sha256,
+            )
+        async with httpx.AsyncClient(
+            limits=limits, follow_redirects=True, timeout=30.0
+        ) as probe:
+            return await _download_ranged(
+                probe,
+                url,
+                output,
+                coordinator,
+                secret,
+                force,
+                mode,
+                resume,
+                max_helpers,
+                chunk_size,
+                probe_bytes,
+                skip_probe,
+                force_probe,
+                allow_fast_direct_skip,
+                max_chunk_attempts,
+                use_planner=use_planner,
+                peer_registry=peer_registry,
+                write_receipt=write_receipt,
+                expected_sha256=expected_sha256,
+            )
+    finally:
+        lease.release()
 
 
 def _direct_probe_bytes_for_size(size: int, requested: int) -> int:
@@ -981,8 +1363,15 @@ async def _run_transfer(
     priors: PriorsStore | None = None,
     write_receipt: bool = False,
     relay_ctx: RelayFetchContext | None = None,
+    expected_sha256: str | None = None,
+    overwrite: bool = False,
 ) -> int:
-    fd = os.open(tmp, os.O_WRONLY)
+    try:
+        part_handle = open_private_binary(tmp, "r+b")
+    except OSError as exc:
+        print(f"error: could not open partial output {tmp}: {exc}", file=sys.stderr)
+        return 2
+    fd = part_handle.fileno()
     transfer_lanes = [*lanes, *(standby_lanes or [])]
     replan_plan_lanes: tuple[LaneCapability, ...] = ()
     if planning_result is not None:
@@ -1029,7 +1418,6 @@ async def _run_transfer(
                     print("  --- lane errors leading up to failure ---", file=sys.stderr)
                     for w in warnings[-8:]:
                         print(f"  - {w}", file=sys.stderr)
-                os.close(fd)
                 print(f"partial state kept for resume: {tmp}", file=sys.stderr)
                 await report_helper_outcomes(
                     client, coordinator, source.final_url, transfer_lanes
@@ -1053,12 +1441,30 @@ async def _run_transfer(
                 await asyncio.wait_for(replan_task, timeout=1.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 replan_task.cancel()
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        part_handle.close()
 
-    tmp.replace(output)
+    if expected_sha256:
+        actual_sha256 = hash_file(tmp)
+        if actual_sha256 != expected_sha256:
+            tmp.unlink(missing_ok=True)
+            manifest_path.unlink(missing_ok=True)
+            print(
+                f"error: downloaded SHA-256 mismatch: expected {expected_sha256}, "
+                f"got {actual_sha256}; partial state discarded",
+                file=sys.stderr,
+            )
+            if transfer_id:
+                get_emitter().emit(
+                    Event(
+                        kind=EventKind.TRANSFER_FAILED,
+                        transfer_id=transfer_id,
+                        payload={"error": "whole-file SHA-256 mismatch"},
+                    )
+                )
+            return 1
+
+    if not _commit_completed_download(tmp, output, overwrite=overwrite):
+        return 2
     manifest_path.unlink(missing_ok=True)
     for lane in transfer_lanes:
         if lane.bytes_done:
@@ -1079,6 +1485,15 @@ async def _run_transfer(
         if planning_result is not None and planning_result.chosen.expected_seconds != float("inf")
         else None
     )
+    bytes_this_run = sum(lane.bytes_done for lane in transfer_lanes)
+    effective_mbps = _effective_transfer_mbps(bytes_this_run, wall_s)
+    device = build_device_context()
+    downlink_cap_mbps = device.downlink_cap_mbps
+    downlink_utilization = (
+        effective_mbps / downlink_cap_mbps
+        if downlink_cap_mbps and downlink_cap_mbps > 0
+        else None
+    )
     if write_receipt:
         receipt_path = write_download_receipt(
             output,
@@ -1092,6 +1507,8 @@ async def _run_transfer(
     _payload: dict = {
         "size": source.size,
         "wall_time_s": round(wall_s, 3),
+        "bytes_transferred_this_run": bytes_this_run,
+        "effective_mbps": round(effective_mbps, 3),
         "lanes": [
             {
                 "label": lane.label,
@@ -1108,12 +1525,19 @@ async def _run_transfer(
         est = planning_result.chosen.expected_seconds
         if est != float("inf"):
             _payload["planner_expected_seconds"] = est
+    if downlink_cap_mbps and downlink_cap_mbps > 0:
+        _payload["downlink_cap_mbps"] = downlink_cap_mbps
+        _payload["downlink_utilization"] = round(downlink_utilization or 0.0, 4)
     time_line = f"completed in {wall_s:.1f}s wall-clock (data transfer)"
     if planning_result is not None:
         est = planning_result.chosen.expected_seconds
         if est != float("inf"):
             time_line += f"; planner expected completion estimate ~{est:.1f}s"
     print(time_line)
+    print(
+        f"effective throughput: {effective_mbps:.1f} Mbps"
+        f"{_downlink_cap_line(effective_mbps, downlink_cap_mbps)}"
+    )
     if transfer_id:
         get_emitter().emit(
             Event(
@@ -1130,6 +1554,19 @@ async def _run_transfer(
         transfer_id=transfer_id,
     )
     return 0
+
+
+def _effective_transfer_mbps(bytes_done: int, elapsed_s: float) -> float:
+    if bytes_done <= 0 or elapsed_s <= 0:
+        return 0.0
+    return bytes_done * 8 / elapsed_s / 1e6
+
+
+def _downlink_cap_line(effective_mbps: float, downlink_cap_mbps: float | None) -> str:
+    if not downlink_cap_mbps or downlink_cap_mbps <= 0:
+        return ""
+    utilization = max(0.0, effective_mbps / downlink_cap_mbps)
+    return f" ({utilization:.0%} of configured downlink cap {downlink_cap_mbps:.0f} Mbps)"
 
 
 def _best_direct_probe_for_skip(
@@ -1211,6 +1648,12 @@ async def _probe_peers(
     """
     probes: list[HelperProbe] = []
     for cred in registry.peers():
+        if require_https_helpers() and urlparse(cred.url).scheme != "https":
+            print(
+                f"warning: peer {cred.url} rejected by strict HTTPS policy",
+                file=sys.stderr,
+            )
+            continue
         result = await probe_peer(client, cred, source_url, source_size, probe_bytes)
         if result.ok:
             print(

@@ -12,14 +12,16 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .billing import billing_log_path, record_billing_event
+from . import __version__
 from .coordinator_scoring import (
     load_metadata,
     metadata_write_path,
@@ -31,7 +33,7 @@ from .coordinator_scoring import (
 
 log = logging.getLogger("slipstream.coordinator")
 
-app = FastAPI(title="Slipstream Coordinator", version="0.2.0")
+app = FastAPI(title="Slipstream Coordinator", version=__version__, docs_url=None, redoc_url=None)
 
 HELPERS_FILE = Path(os.environ.get("SLIPSTREAM_HELPERS", "helpers.json"))
 
@@ -42,40 +44,40 @@ _METADATA_CACHE: tuple[str, dict[str, dict]] = ("", {})
 class HelperOutcome(BaseModel):
     """One observed helper outcome from a completed transfer."""
 
-    url: str
+    url: str = Field(min_length=1, max_length=4096)
     success: bool = True
-    destination: str | None = None
-    mbps: float | None = None
-    rtt_ms: float | None = None
-    error: str | None = None
+    destination: str | None = Field(default=None, max_length=4096)
+    mbps: float | None = Field(default=None, ge=0, le=10_000_000)
+    rtt_ms: float | None = Field(default=None, ge=0, le=3_600_000)
+    error: str | None = Field(default=None, max_length=2048)
 
 
 class BillingEvent(BaseModel):
     """Metering row for fleet usage (append-only JSONL on the coordinator)."""
 
-    tenant_id: str | None = None
-    org_id: str | None = None
-    transfer_id: str | None = None
-    direction: str = "download"
-    bytes: int = 0
-    resource_url: str | None = None
-    url_sha256: str | None = None
+    tenant_id: str | None = Field(default=None, max_length=256)
+    org_id: str | None = Field(default=None, max_length=256)
+    transfer_id: str | None = Field(default=None, max_length=256)
+    direction: Literal["download", "upload"] = "download"
+    bytes: int = Field(default=0, ge=0, le=10 * 1024**4)
+    resource_url: str | None = Field(default=None, max_length=4096)
+    url_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class HelperReport(BaseModel):
     """Self/operator-reported helper metadata for coordinator priors."""
 
-    url: str
-    region: str | None = None
-    provider: str | None = None
-    asn: str | None = None
+    url: str = Field(min_length=1, max_length=4096)
+    region: str | None = Field(default=None, max_length=128)
+    provider: str | None = Field(default=None, max_length=128)
+    asn: str | None = Field(default=None, max_length=128)
     trusted: bool | None = None
-    price_tier: int | None = None
+    price_tier: int | None = Field(default=None, ge=0, le=1000)
     healthy: bool | None = True
-    load: float | None = None
-    mbps: float | None = None
-    rtt_ms: float | None = None
-    max_concurrency: int | None = None
+    load: float | None = Field(default=None, ge=0, le=1)
+    mbps: float | None = Field(default=None, ge=0, le=10_000_000)
+    rtt_ms: float | None = Field(default=None, ge=0, le=3_600_000)
+    max_concurrency: int | None = Field(default=None, ge=1, le=100_000)
 
 
 def _helpers_cache_key() -> str | None:
@@ -279,7 +281,10 @@ async def billing_events(
     Optional shared secret: set ``SLIPSTREAM_BILLING_TOKEN`` and send
     ``Authorization: Bearer <token>``.
     """
-    tok = os.environ.get("SLIPSTREAM_BILLING_TOKEN", "").strip()
+    tok = (
+        os.environ.get("SLIPSTREAM_BILLING_TOKEN", "").strip()
+        or os.environ.get("SLIPSTREAM_COORDINATOR_TOKEN", "").strip()
+    )
     if tok and authorization != f"Bearer {tok}":
         raise HTTPException(401, "unauthorized")
     if billing_log_path() is None:
@@ -300,8 +305,12 @@ async def billing_events(
 
 
 @app.post("/helpers/outcomes")
-async def helper_outcome(outcome: HelperOutcome):
+async def helper_outcome(
+    outcome: HelperOutcome,
+    authorization: Optional[str] = Header(None),
+):
     """Record one helper outcome so future recommendations can improve."""
+    _require_report_auth(authorization)
     url = outcome.url.rstrip("/")
     if url not in {h.rstrip("/") for h in load_helpers()}:
         raise HTTPException(400, "helper URL is not registered")
@@ -363,4 +372,17 @@ def run():
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")
+    host = os.environ.get("HOST", "127.0.0.1").strip() or "127.0.0.1"
+    public_host = host not in {"127.0.0.1", "::1", "localhost"}
+    insecure_public = os.environ.get("SLIPSTREAM_INSECURE_PUBLIC", "").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if public_host and not os.environ.get("SLIPSTREAM_COORDINATOR_TOKEN", "").strip() and not insecure_public:
+        raise RuntimeError(
+            "refusing to expose coordinator mutation APIs without authentication; set "
+            "SLIPSTREAM_COORDINATOR_TOKEN or explicit SLIPSTREAM_INSECURE_PUBLIC=1"
+        )
+    uvicorn.run(app, host=host, port=port, log_level="info")

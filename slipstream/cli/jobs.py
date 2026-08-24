@@ -31,8 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def jobs_cli_main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    client = DaemonClient(args.daemon)
     try:
+        client = DaemonClient(args.daemon)
         if args.command == "list":
             jobs = client.list_downloads()
             if args.json:
@@ -50,6 +50,9 @@ def jobs_cli_main(argv: list[str] | None = None) -> None:
             return
     except DaemonUnreachable as e:
         print(f"error: daemon not reachable: {e}", file=sys.stderr)
+        sys.exit(2)
+    except ValueError as e:
+        print(f"error: invalid daemon URL: {e}", file=sys.stderr)
         sys.exit(2)
     print(f"{job['id']}: {job['status']}")
 

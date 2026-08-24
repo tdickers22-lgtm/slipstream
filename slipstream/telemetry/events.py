@@ -16,6 +16,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from ..utils import open_private_text, redact_url
+
 
 class EventKind(str, Enum):
     """Canonical transfer-event kinds emitted by v2 components."""
@@ -46,8 +48,23 @@ class Event:
             "kind": self.kind.value,
             "timestamp": self.timestamp,
             "transfer_id": self.transfer_id,
-            "payload": self.payload,
+            "payload": _sanitize_payload(self.payload),
         }
+
+
+def _sanitize_payload(value: Any, key: str = "") -> Any:
+    """Prevent signed URLs and header secrets from entering telemetry files."""
+    lowered = key.lower()
+    if "header" in lowered or lowered in {"secret", "token", "authorization"}:
+        return "<redacted>"
+    if isinstance(value, dict):
+        return {str(k): _sanitize_payload(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_payload(item, key) for item in value]
+    if isinstance(value, str):
+        if "url" in lowered or lowered in {"destination", "source", "target"}:
+            return redact_url(value)
+    return value
 
 
 class TelemetryEmitter:
@@ -71,7 +88,7 @@ class JSONLEmitter(TelemetryEmitter):
         self._path = Path(path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = Lock()
-        self._fh = open(self._path, "a", encoding="utf-8")
+        self._fh = open_private_text(self._path, "a")
 
     def emit(self, event: Event) -> None:
         line = json.dumps(event.to_json(), separators=(",", ":"))

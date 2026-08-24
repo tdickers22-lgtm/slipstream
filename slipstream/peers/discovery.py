@@ -8,7 +8,8 @@ import socket
 import time
 from dataclasses import asdict, dataclass
 from ipaddress import ip_address
-from urllib.parse import urlparse
+
+from .auth import normalize_peer_url
 
 DISCOVERY_PORT = 8787
 DISCOVERY_QUERY = b"slipstream.discover.v1"
@@ -37,10 +38,10 @@ def build_advertisement(
     """Serialize a UDP peer advertisement."""
     payload = {
         "type": ADVERTISEMENT_TYPE,
-        "url": url.rstrip("/"),
-        "name": name,
+        "url": normalize_peer_url(url),
+        "name": name[:255],
         "requires_auth": requires_auth,
-        "capabilities": list(capabilities),
+        "capabilities": list(capabilities[:32]),
     }
     return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
@@ -53,21 +54,31 @@ def parse_advertisement(data: bytes, source_host: str = "") -> PeerAdvertisement
         return None
     if not isinstance(raw, dict) or raw.get("type") != ADVERTISEMENT_TYPE:
         return None
-    url = str(raw.get("url") or "").strip().rstrip("/")
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    raw_url = raw.get("url")
+    if not isinstance(raw_url, str):
         return None
-    if not _looks_lan_safe(parsed.hostname, source_host):
+    try:
+        url = normalize_peer_url(raw_url)
+    except ValueError:
+        return None
+    from urllib.parse import urlparse
+
+    host = urlparse(url).hostname or ""
+    if not _looks_lan_safe(host, source_host):
         return None
     caps = raw.get("capabilities")
-    if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+    if (
+        not isinstance(caps, list)
+        or len(caps) > 32
+        or not all(isinstance(c, str) and 0 < len(c) <= 64 for c in caps)
+    ):
         caps_tuple = ("download-relay", "upload-relay", "self-probe")
     else:
         caps_tuple = tuple(caps)
     return PeerAdvertisement(
         url=url,
-        name=str(raw.get("name") or ""),
-        requires_auth=bool(raw.get("requires_auth", False)),
+        name=str(raw.get("name") or "")[:255],
+        requires_auth=raw.get("requires_auth") is True,
         source=source_host,
         observed_at=time.time(),
         capabilities=caps_tuple,
@@ -147,10 +158,24 @@ def advertisement_to_json(adv: PeerAdvertisement) -> dict:
 
 def _looks_lan_safe(host: str, source_host: str) -> bool:
     """Allow LAN/private/link-local advertisements; reject public surprises."""
-    if host in {"localhost"} or host.endswith(".local"):
+    if host == "localhost":
+        if not source_host:
+            return True
+        try:
+            return ip_address(source_host).is_loopback
+        except ValueError:
+            return False
+    if host.endswith(".local"):
         return True
     try:
         ip = ip_address(host)
     except ValueError:
         return False
-    return ip.is_private or ip.is_loopback or ip.is_link_local
+    if not (ip.is_private or ip.is_loopback or ip.is_link_local):
+        return False
+    if not source_host:
+        return True
+    try:
+        return ip == ip_address(source_host)
+    except ValueError:
+        return False

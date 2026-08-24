@@ -102,6 +102,7 @@ def test_cached_entry_rejects_validator_mismatch(
                 "start": 0,
                 "end": len(payload) - 1,
                 "size": len(payload),
+                "content_range": f"bytes 0-{len(payload) - 1}/{len(payload)}",
                 "sha256": hashlib.sha256(payload).hexdigest(),
                 "etag": '"old"',
                 "last_modified": "Wed, 22 Apr 2026 00:00:00 GMT",

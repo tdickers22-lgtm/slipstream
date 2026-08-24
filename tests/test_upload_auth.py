@@ -24,6 +24,8 @@ def test_upload_request_uses_lane_secret_over_global_secret() -> None:
         [],
         "application/octet-stream",
         "global-secret",
+        "session-id",
+        "0" * 64,
     )
 
     assert headers["Authorization"] == "Bearer peer-secret"

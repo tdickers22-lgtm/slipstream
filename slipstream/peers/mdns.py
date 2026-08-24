@@ -1,6 +1,6 @@
 """Optional mDNS (Bonjour / Avahi) discovery for LAN Slipstream helpers.
 
-Requires the ``zeroconf`` package (``pip install slipstream[lan]`` or
+Requires the ``zeroconf`` package (``pip install slipstream-transfer[lan]`` or
 ``pip install zeroconf``). When unavailable, discovery falls back to UDP
 broadcast only.
 """
@@ -12,6 +12,7 @@ import socket
 import time
 from urllib.parse import urlparse
 
+from .auth import normalize_peer_url
 from .discovery import PeerAdvertisement, _looks_lan_safe
 
 SERVICE_TYPE = "_slipstream._tcp.local."
@@ -43,8 +44,9 @@ def discover_mdns_sync(timeout_s: float) -> list[PeerAdvertisement]:
                         props[key] = v.decode("utf-8", errors="replace")
                     elif v is not None:
                         props[key] = str(v)
-            url = (props.get("url") or "").strip().rstrip("/")
-            if not url:
+            try:
+                url = normalize_peer_url(props.get("url") or "")
+            except ValueError:
                 return
             parsed = urlparse(url)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -109,6 +111,7 @@ def register_peer_service(
         from zeroconf import ServiceInfo, Zeroconf
     except ImportError:
         return None
+    url = normalize_peer_url(url)
     parsed = urlparse(url)
     host = parsed.hostname or "127.0.0.1"
     try:

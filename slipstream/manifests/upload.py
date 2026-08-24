@@ -8,9 +8,10 @@ import json
 from pathlib import Path
 
 from ..constants import MANIFEST_VERSION
+from ..errors import UploadError
 from ..models import Lane, RangeChunk
 from ..utils import utc_now
-from .download import chunks_from_manifest
+from .download import chunks_from_manifest, manifest_chunks_are_valid
 from .signing import atomic_write_manifest, verify_manifest_signature
 
 
@@ -25,7 +26,7 @@ def make_upload_manifest(
 ) -> dict:
     """Build a fresh manifest snapshot for an upload."""
     stat = file_path.stat()
-    return {
+    manifest = {
         "version": MANIFEST_VERSION,
         "operation": "upload",
         "file": str(file_path),
@@ -45,10 +46,17 @@ def make_upload_manifest(
             for chunk in chunks
         ],
     }
+    if not manifest_chunks_are_valid(manifest, stat.st_size):
+        raise UploadError("local file changed while preparing the upload manifest")
+    return manifest
 
 
-def upload_manifest_is_compatible(manifest: dict, file_path: Path, target_url: str) -> bool:
+def upload_manifest_is_compatible(
+    manifest: object, file_path: Path, target_url: str
+) -> bool:
     """True when the stored upload manifest still matches file + target."""
+    if not isinstance(manifest, dict):
+        return False
     try:
         stat = file_path.stat()
     except OSError:
@@ -60,8 +68,45 @@ def upload_manifest_is_compatible(manifest: dict, file_path: Path, target_url: s
         and manifest.get("target_url") == target_url
         and manifest.get("size") == stat.st_size
         and manifest.get("mtime_ns") == stat.st_mtime_ns
-        and isinstance(manifest.get("chunks"), list)
+        and manifest_chunks_are_valid(manifest, stat.st_size)
     )
+
+
+def reconcile_upload_resume_state(
+    manifest: dict,
+    manifest_path: Path,
+    *,
+    upload_id: str,
+    file_sha256: str,
+    received_ranges: list[list[int]],
+) -> tuple[list[RangeChunk], int]:
+    """Replace local completion claims with the receiver's authoritative state.
+
+    A local upload manifest is only a cache.  The receiver can legitimately
+    lose its partial files between attempts, so no chunk remains ``done``
+    unless its complete byte range is present in the current server session.
+    """
+
+    def covered(start: int, end: int) -> bool:
+        return any(server_start <= start and server_end >= end for server_start, server_end in received_ranges)
+
+    manifest["upload_id"] = upload_id
+    manifest["file_sha256"] = file_sha256
+    completed_bytes = 0
+    for item in manifest["chunks"]:
+        start = int(item["start"])
+        end = int(item["end"])
+        if covered(start, end):
+            item["status"] = "done"
+            completed_bytes += end - start + 1
+        else:
+            item["status"] = "pending"
+            item.pop("sha256", None)
+            item.pop("lane", None)
+            item.pop("completed_at", None)
+    manifest["updated_at"] = utc_now()
+    atomic_write_manifest(manifest_path, manifest)
+    return chunks_from_manifest(manifest, only_pending=True), completed_bytes
 
 
 def prepare_upload_resume_state(
@@ -110,13 +155,19 @@ async def mark_upload_chunk_done(
     lane: Lane,
 ) -> None:
     """Mark an upload chunk as done and persist the manifest atomically."""
+    if len(sha256) != 64 or any(ch not in "0123456789abcdef" for ch in sha256.lower()):
+        raise UploadError("completed upload chunk SHA-256 is invalid")
     async with manifest_lock:
+        found = False
         for item in manifest["chunks"]:
             if int(item["index"]) == chunk.index:
                 item["status"] = "done"
                 item["sha256"] = sha256
                 item["lane"] = lane.id
                 item["completed_at"] = utc_now()
+                found = True
                 break
+        if not found:
+            raise UploadError(f"upload chunk {chunk.index} is absent from the manifest")
         manifest["updated_at"] = utc_now()
         atomic_write_manifest(manifest_path, manifest)

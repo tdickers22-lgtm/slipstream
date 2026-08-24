@@ -22,15 +22,27 @@ async def probe_upload_target(
         r = await client.options(target_url, headers=headers)
     except httpx.HTTPError:
         return False
-    support = " ".join(
-        [
-            r.headers.get("slipstream-upload", ""),
-            r.headers.get("accept-put-ranges", ""),
-            r.headers.get("accept-ranges", ""),
-            r.headers.get("allow", ""),
-        ]
-    ).lower()
-    return "content-range" in support or "bytes" in support
+    if not r.is_success:
+        return False
+
+    # ``Accept-Ranges`` describes ranged GETs, not ranged PUTs.  Treating it
+    # as an upload capability can turn an ordinary PUT endpoint into a set of
+    # destructive partial overwrites.  Only explicit upload advertisements
+    # are accepted here.
+    slipstream_protocols = {
+        item.strip().lower()
+        for item in r.headers.get("slipstream-upload", "").split(",")
+        if item.strip()
+    }
+    if "content-range-v1" in slipstream_protocols:
+        return True
+
+    put_ranges = {
+        item.strip().lower()
+        for item in r.headers.get("accept-put-ranges", "").split(",")
+        if item.strip()
+    }
+    return "bytes" in put_ranges
 
 
 def _receiver_probe_url(target_url: str) -> str:

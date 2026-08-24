@@ -9,8 +9,13 @@ exception spam.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
+
+from ..daemon_auth import configured_daemon_token
+from ..daemon_auth import normalize_daemon_url
+from ..product import DEFAULT_PRODUCT_MODEL
 
 
 class DaemonUnreachable(Exception):
@@ -20,13 +25,19 @@ class DaemonUnreachable(Exception):
 class DaemonClient:
     """Synchronous client (the menubar event loop is not async)."""
 
-    def __init__(self, base_url: str, timeout: float = 2.0) -> None:
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, base_url: str, timeout: float = 2.0, token: str | None = None) -> None:
+        self.base_url = normalize_daemon_url(base_url)
         self.timeout = timeout
+        self.token = token if token is not None else configured_daemon_token()
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
     def _get(self, path: str) -> Any:
         try:
-            r = httpx.get(f"{self.base_url}{path}", timeout=self.timeout)
+            r = httpx.get(
+                f"{self.base_url}{path}", timeout=self.timeout, headers=self._headers()
+            )
             r.raise_for_status()
             return r.json()
         except httpx.HTTPError as e:
@@ -34,7 +45,12 @@ class DaemonClient:
 
     def _post(self, path: str, payload: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
         try:
-            r = httpx.post(f"{self.base_url}{path}", json=payload, timeout=timeout)
+            r = httpx.post(
+                f"{self.base_url}{path}",
+                json=payload,
+                timeout=timeout,
+                headers=self._headers(),
+            )
             r.raise_for_status()
             return r.json()
         except httpx.HTTPError as e:
@@ -42,6 +58,10 @@ class DaemonClient:
 
     def health(self) -> dict[str, Any]:
         return self._get("/health")
+
+    def dashboard_url(self) -> str:
+        """Return a dashboard URL with the token in a non-HTTP fragment."""
+        return f"{self.base_url}/ui#token={quote(self.token or '', safe='')}"
 
     def list_downloads(self) -> list[dict[str, Any]]:
         data = self._get("/downloads")
@@ -66,7 +86,7 @@ class DaemonClient:
         output: str | None = None,
         force: bool = False,
         receipt: bool = False,
-        product_model: str = "turbo",
+        product_model: str = DEFAULT_PRODUCT_MODEL,
         probe_helpers: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {

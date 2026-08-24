@@ -12,7 +12,7 @@ two serial legs: ``source -> peer`` (peer's internet) and ``peer -> target``
 effective throughput is ``min(leg_a, leg_b)`` rather than either leg alone.
 """
 
-from .auth import PeerCredential, load_credentials, save_credentials
+from .auth import PeerCredential, load_credentials, normalize_peer_url, save_credentials
 from .discovery import (
     PeerAdvertisement,
     advertisement_to_json,
@@ -33,6 +33,7 @@ __all__ = [
     "discover_peers",
     "load_credentials",
     "load_peers_from_env",
+    "normalize_peer_url",
     "parse_advertisement",
     "probe_peer",
     "probe_peer_leg_b",

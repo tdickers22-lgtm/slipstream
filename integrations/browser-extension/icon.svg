@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Slipstream">
+  <rect width="128" height="128" rx="28" fill="#10211f"/>
+  <path d="M25 38h67L72 58H25z" fill="#55d6b0"/>
+  <path d="M36 64h67L83 84H36z" fill="#f8c85c"/>
+  <path d="M25 90h50l-12 12H25z" fill="#fff9ed"/>
+</svg>

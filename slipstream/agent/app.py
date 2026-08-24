@@ -91,7 +91,6 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                 None,
                 rumps.MenuItem("Open priors file", callback=self.on_open_priors),
                 rumps.MenuItem("Open dashboard", callback=self.on_open_dashboard),
-                rumps.MenuItem("Daemon API docs", callback=self.on_open_daemon),
                 rumps.MenuItem("Toggle planner", callback=self.on_toggle_planner),
             ]
             # Don't refresh in __init__; the submenu isn't fully attached to
@@ -200,11 +199,8 @@ if rumps is not None:  # Only define the rumps.App subclass when importable.
                     f"{path} will be created on the first planner-enabled transfer.",
                 )
 
-        def on_open_daemon(self, _sender: Any) -> None:
-            subprocess.Popen(["open", f"{self.config.daemon_url}/docs"])
-
         def on_open_dashboard(self, _sender: Any) -> None:
-            subprocess.Popen(["open", f"{self.config.daemon_url}/ui"])
+            subprocess.Popen(["open", self.client.dashboard_url()])
 
         def on_discover_helpers(self, _sender: Any) -> None:
             try:

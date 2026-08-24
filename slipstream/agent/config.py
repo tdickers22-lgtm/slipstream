@@ -7,9 +7,12 @@ import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from ..daemon_auth import normalize_daemon_url
+from ..utils import atomic_write_json
+
 DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
 DEFAULT_POLL_SECONDS = 2.0
-DEFAULT_PRODUCT_MODEL = "turbo"
+DEFAULT_PRODUCT_MODEL = "balanced"
 DEFAULT_PATH = Path(
     os.environ.get("SLIPSTREAM_AGENT_CONFIG", "~/.slipstream/agent.json")
 ).expanduser()
@@ -44,7 +47,7 @@ class AgentConfig:
         if not isinstance(data, dict):
             return cls()
         return cls(
-            daemon_url=str(data.get("daemon_url", DEFAULT_DAEMON_URL)),
+            daemon_url=_daemon_url_value(data.get("daemon_url", DEFAULT_DAEMON_URL)),
             poll_interval_s=_positive_float(
                 data.get("poll_interval_s", DEFAULT_POLL_SECONDS),
                 DEFAULT_POLL_SECONDS,
@@ -59,9 +62,9 @@ class AgentConfig:
     def save(self, path: Path | None = None) -> None:
         target = Path(path) if path else DEFAULT_PATH
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(json.dumps(asdict(self), indent=2, sort_keys=True))
-        tmp.replace(target)
+        payload = asdict(self)
+        payload["daemon_url"] = _daemon_url_value(self.daemon_url)
+        atomic_write_json(target, payload)
 
 
 def _positive_float(value: object, default: float) -> float:
@@ -70,6 +73,13 @@ def _positive_float(value: object, default: float) -> float:
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
+
+
+def _daemon_url_value(value: object) -> str:
+    try:
+        return normalize_daemon_url(str(value))
+    except ValueError:
+        return DEFAULT_DAEMON_URL
 
 
 def _bool_value(value: object, default: bool) -> bool:

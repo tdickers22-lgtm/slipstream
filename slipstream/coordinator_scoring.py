@@ -18,6 +18,8 @@ import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+from .utils import atomic_write_json
 from time import time
 from urllib.parse import urlparse
 
@@ -76,9 +78,7 @@ def save_metadata(metadata: dict[str, dict], path: str | Path | None = None) -> 
     """Persist helper metadata atomically."""
     p = metadata_write_path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(json.dumps(metadata, indent=2, sort_keys=True))
-    tmp.replace(p)
+    atomic_write_json(p, metadata)
 
 
 def record_helper_outcome(

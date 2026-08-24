@@ -31,3 +31,17 @@ def test_cli_save_and_remove_peer(peer_file: Path) -> None:
 def test_cli_validate_peer_url_rejects_relative() -> None:
     with pytest.raises(ValueError):
         _validate_peer_url("not-a-url")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:secret@192.168.1.20:8001",
+        "http://192.168.1.20:8001?token=secret",
+        "http://192.168.1.20:8001/#fragment",
+        "http://192.168.1.20:8001/path with space",
+    ],
+)
+def test_cli_validate_peer_url_rejects_unsafe_components(url: str) -> None:
+    with pytest.raises(ValueError):
+        _validate_peer_url(url)

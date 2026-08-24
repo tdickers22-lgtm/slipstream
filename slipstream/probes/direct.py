@@ -22,7 +22,13 @@ async def probe_direct(
     t0 = time.perf_counter()
 
     try:
-        async with client.stream("GET", source_url, headers=headers, timeout=FETCH_TIMEOUT) as r:
+        async with client.stream(
+            "GET",
+            source_url,
+            headers=headers,
+            timeout=FETCH_TIMEOUT,
+            follow_redirects=False,
+        ) as r:
             if r.status_code != 206:
                 return DirectProbe(ok=False, error=f"range probe returned HTTP {r.status_code}")
             async for chunk in r.aiter_bytes(chunk_size=STREAM_CHUNK_SIZE):

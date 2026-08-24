@@ -55,3 +55,30 @@ def test_gather_upload_helpers_uses_configured_peer_when_coordinator_absent() ->
     assert len(probes) == 1
     assert probes[0].url == "http://mesh/peer"
     assert probes[0].probe_mbps == 80.0
+
+
+def test_gather_upload_helpers_strict_https_policy_skips_http_peer(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("SLIPSTREAM_REQUIRE_HTTPS_HELPERS", "1")
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/coord/helpers"
+        return httpx.Response(200, request=request, json={"helpers": []})
+
+    async def go():
+        registry = PeerRegistry()
+        registry.add(PeerCredential(url="http://mesh/peer"))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _gather_upload_helpers(
+                client,
+                "http://mesh/coord",
+                "http://receiver/out.bin",
+                "",
+                "auto",
+                0,
+                4096,
+                peer_registry=registry,
+            )
+
+    assert asyncio.run(go()) == []

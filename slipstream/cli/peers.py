@@ -6,7 +6,6 @@ import argparse
 import asyncio
 import json
 import sys
-from urllib.parse import urlparse
 
 import httpx
 
@@ -15,6 +14,7 @@ from ..peers import (
     advertisement_to_json,
     discover_peers,
     load_credentials,
+    normalize_peer_url,
     save_credentials,
 )
 
@@ -106,10 +106,12 @@ def _print_discovered_peers(peers) -> None:  # noqa: ANN001
 
 
 async def _pair_peer(url: str, secret: str = "", name: str = "") -> PeerCredential:
-    _validate_peer_url(url)
+    url = normalize_peer_url(url)
     headers = {"Authorization": f"Bearer {secret}"} if secret else {}
     async with httpx.AsyncClient(timeout=5.0) as client:
-        r = await client.get(f"{url.rstrip('/')}/health", headers=headers)
+        auth = await client.get(f"{url}/auth-check", headers=headers)
+        auth.raise_for_status()
+        r = await client.get(f"{url}/health")
         r.raise_for_status()
         health = r.json()
     peer_name = name or str(health.get("hostname") or health.get("region") or "")
@@ -117,10 +119,10 @@ async def _pair_peer(url: str, secret: str = "", name: str = "") -> PeerCredenti
 
 
 def _save_peer(cred: PeerCredential) -> None:
-    _validate_peer_url(cred.url)
+    url = normalize_peer_url(cred.url)
     existing = {p.url: p for p in load_credentials()}
-    existing[cred.url.rstrip("/")] = PeerCredential(
-        url=cred.url.rstrip("/"),
+    existing[url] = PeerCredential(
+        url=url,
         secret=cred.secret,
         name=cred.name,
     )
@@ -128,7 +130,7 @@ def _save_peer(cred: PeerCredential) -> None:
 
 
 def _remove_peer(url: str) -> bool:
-    target = url.rstrip("/")
+    target = normalize_peer_url(url)
     peers = load_credentials()
     kept = [p for p in peers if p.url.rstrip("/") != target]
     if len(kept) == len(peers):
@@ -138,6 +140,4 @@ def _remove_peer(url: str) -> bool:
 
 
 def _validate_peer_url(url: str) -> None:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValueError("peer URL must be absolute http(s)")
+    normalize_peer_url(url)

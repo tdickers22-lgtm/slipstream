@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 
 from ..models import Lane
-from ..utils import utc_now
+from ..utils import redact_url, utc_now
 from .signing import SIGNATURE_FIELD, atomic_write_manifest, manifest_signing_key, verify_manifest_signature
 from .upload import upload_manifest_path_for
 
@@ -31,14 +31,17 @@ def write_download_receipt(
 ) -> Path:
     receipt = _base_receipt(
         operation="download",
-        artifact=str(output),
+        artifact=str(output.resolve()),
         size=size,
         sha256=_file_sha256(output),
         wall_time_s=wall_time_s,
         lanes=lanes,
         planner_expected_seconds=planner_expected_seconds,
     )
-    receipt["source_url"] = source_url
+    # Receipts are commonly attached to bug reports or shared with artifacts.
+    # Preserve the useful origin/path while never persisting signed query
+    # parameters or embedded credentials.
+    receipt["source_url"] = redact_url(source_url)
     path = download_receipt_path(output)
     atomic_write_manifest(path, receipt)
     return path
@@ -55,14 +58,14 @@ def write_upload_receipt(
 ) -> Path:
     receipt = _base_receipt(
         operation="upload",
-        artifact=str(file_path),
+        artifact=str(file_path.resolve()),
         size=size,
         sha256=_file_sha256(file_path),
         wall_time_s=wall_time_s,
         lanes=lanes,
         planner_expected_seconds=planner_expected_seconds,
     )
-    receipt["target_url"] = target_url
+    receipt["target_url"] = redact_url(target_url)
     path = upload_receipt_path(file_path, target_url)
     atomic_write_manifest(path, receipt)
     return path
@@ -73,6 +76,8 @@ def verify_receipt(path: Path) -> dict:
     import json
 
     receipt = json.loads(path.read_text())
+    if not isinstance(receipt, dict):
+        raise ValueError("receipt must contain a JSON object")
     artifact = Path(str(receipt.get("artifact") or ""))
     expected_sha = str(receipt.get("sha256") or "")
     signature = receipt.get(SIGNATURE_FIELD)

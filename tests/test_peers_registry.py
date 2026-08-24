@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,8 @@ def test_save_then_load_roundtrips(tmp_path: Path) -> None:
     )
     loaded = load_credentials(path=path)
     assert loaded == [PeerCredential(url="http://a:8001", secret="s1", name="laptop")]
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_missing_file_returns_empty(tmp_path: Path) -> None:
@@ -28,6 +32,17 @@ def test_corrupt_file_returns_empty(tmp_path: Path) -> None:
     path = tmp_path / "peers.json"
     path.write_text("not json")
     assert load_credentials(path=path) == []
+
+
+def test_credentials_reader_refuses_symlink(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("[]")
+    link = tmp_path / "peers.json"
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable")
+    assert load_credentials(path=link) == []
 
 
 def test_non_list_file_returns_empty(tmp_path: Path) -> None:
@@ -44,10 +59,17 @@ def test_load_peers_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_registry_dedupes_by_url() -> None:
     r = PeerRegistry()
-    r.add(PeerCredential(url="http://a:8001"))
+    r.add(PeerCredential(url="http://a:8001/"))
     r.add(PeerCredential(url="http://a:8001", secret="s"))
     assert len(r) == 1
     assert r.peers()[0].secret == "s"
+
+
+def test_registry_ignores_unsafe_urls() -> None:
+    r = PeerRegistry()
+    r.add_url("http://secret@a:8001")
+    r.add_url("http://a:8001?token=secret")
+    assert not r
 
 
 def test_registry_preserves_name_and_secret_merge() -> None:

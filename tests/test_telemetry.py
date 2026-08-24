@@ -24,6 +24,20 @@ class TestEvent:
         assert data["payload"] == {"score": 9}
         assert isinstance(data["timestamp"], float)
 
+    def test_to_json_redacts_urls_headers_and_tokens(self) -> None:
+        event = Event(
+            kind=EventKind.TRANSFER_STARTED,
+            payload={
+                "url": "https://user:pass@example.com/file?signature=secret",
+                "upload_header": ["Authorization: Bearer secret"],
+                "nested": {"token": "secret"},
+            },
+        )
+        payload = event.to_json()["payload"]
+        assert payload["url"] == "https://example.com/file"
+        assert payload["upload_header"] == "<redacted>"
+        assert payload["nested"]["token"] == "<redacted>"
+
 
 class TestEmitters:
     def test_default_emitter_is_null_emitter(self) -> None:

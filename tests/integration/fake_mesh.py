@@ -7,6 +7,7 @@ All URLs are under ``http://testserver/`` when paired with ASGI transport.
 from __future__ import annotations
 
 import re
+import hashlib
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from starlette.responses import Response
@@ -25,6 +26,7 @@ def build_mesh_app(
     """
 
     size = len(payload)
+    etag = f'"{hashlib.sha256(payload).hexdigest()}"'
     state: dict = {"fetch_n": 0, "failed_once": False}
 
     app = FastAPI()
@@ -36,6 +38,7 @@ def build_mesh_app(
             headers={
                 "content-length": str(size),
                 "accept-ranges": "bytes",
+                "etag": etag,
             },
         )
 
@@ -46,7 +49,7 @@ def build_mesh_app(
             return Response(
                 content=payload,
                 media_type="application/octet-stream",
-                headers={"content-length": str(size)},
+                headers={"content-length": str(size), "etag": etag},
             )
         m = re.match(r"bytes=(\d+)-(\d+)", range_h)
         if not m:
@@ -56,6 +59,7 @@ def build_mesh_app(
         headers = {
             "content-length": str(len(chunk)),
             "content-range": f"bytes {a}-{b}/{size}",
+            "etag": etag,
         }
         return Response(
             content=chunk,
@@ -95,7 +99,14 @@ def build_mesh_app(
             state["failed_once"] = True
             raise HTTPException(503, "injected transient helper failure")
         chunk = payload[start : end + 1]
-        return Response(content=chunk, media_type="application/octet-stream")
+        return Response(
+            content=chunk,
+            media_type="application/octet-stream",
+            headers={
+                "x-slipstream-source-content-range": f"bytes {start}-{end}/{size}",
+                "x-slipstream-source-etag": etag,
+            },
+        )
 
     @app.get("/h1/probe")
     async def h1_probe() -> Response:
@@ -104,6 +115,10 @@ def build_mesh_app(
     @app.get("/peer/health")
     async def peer_health() -> dict:
         return {"status": "ok", "region": "lan-test"}
+
+    @app.get("/peer/auth-check")
+    async def peer_auth_check() -> dict:
+        return {"authenticated": True}
 
     @app.get("/peer/probe")
     async def peer_probe(
@@ -128,6 +143,13 @@ def build_mesh_app(
         if end < start:
             raise HTTPException(400, "bad range")
         chunk = payload[start : end + 1]
-        return Response(content=chunk, media_type="application/octet-stream")
+        return Response(
+            content=chunk,
+            media_type="application/octet-stream",
+            headers={
+                "x-slipstream-source-content-range": f"bytes {start}-{end}/{size}",
+                "x-slipstream-source-etag": etag,
+            },
+        )
 
     return app

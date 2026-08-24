@@ -1,63 +1,159 @@
 #!/usr/bin/env bash
-# Install Slipstream helper on a fresh Ubuntu/Debian VPS.
-# Usage (on the VPS):
-#   export SLIPSTREAM_SECRET="your-shared-secret"
-#   curl -sL https://raw.githubusercontent.com/tdickers22-lgtm/slipstream/main/deploy/setup-helper.sh | bash
+# Install a Slipstream helper on a fresh Ubuntu/Debian host.
 #
-# Or: clone the repo and run `sudo -E bash deploy/setup-helper.sh`.
+# Required:
+#   SLIPSTREAM_SECRET=<at-least-32-character URL-safe token>
+#   SLIPSTREAM_REF=<full reviewed commit SHA or published release tag>
+#
+# Optional:
+#   SLIPSTREAM_REPO=https://github.com/tdickers22-lgtm/slipstream.git
+#   PORT=8001                         # loopback port behind your TLS proxy
+#
+# Run from a trusted checkout:
+#   sudo -E env SLIPSTREAM_SECRET="$TOKEN" SLIPSTREAM_REF="$COMMIT" \
+#       bash deploy/setup-helper.sh
 
 set -euo pipefail
+umask 077
 
-if [[ $EUID -ne 0 ]]; then
-    echo "error: run this as root (sudo -E bash $0)" >&2
+die() {
+    printf 'error: %s\n' "$*" >&2
     exit 1
-fi
+}
+
+[[ ${EUID} -eq 0 ]] || die "run as root (sudo -E bash deploy/setup-helper.sh)"
 
 SECRET="${SLIPSTREAM_SECRET:-}"
 PORT="${PORT:-8001}"
-REPO="${SLIPSTREAM_REPO:-https://github.com/tdickers22-lgtm/slipstream}"
+REPO="${SLIPSTREAM_REPO:-https://github.com/tdickers22-lgtm/slipstream.git}"
+REF="${SLIPSTREAM_REF:-}"
+RELAY_KEY="${SLIPSTREAM_RELAY_X25519_PRIVATE_KEY:-}"
+INSTALL_ROOT="/opt/slipstream-helper"
+SOURCE_DIR="${INSTALL_ROOT}/src"
+VENV_DIR="${INSTALL_ROOT}/venv"
+
+[[ ${SECRET} =~ ^[A-Za-z0-9_-]{32,256}$ ]] || \
+    die "SLIPSTREAM_SECRET must be a 32-256 character URL-safe token"
+[[ -n ${REF} ]] || \
+    die "SLIPSTREAM_REF is required; use a full reviewed commit SHA or published release tag"
+[[ ${PORT} =~ ^[0-9]{1,5}$ ]] || die "PORT must be an integer from 1 to 65535"
+PORT="$((10#${PORT}))"
+((PORT >= 1 && PORT <= 65535)) || die "PORT must be an integer from 1 to 65535"
+[[ ${REPO} =~ ^https://[^[:space:]]+$ ]] || \
+    die "SLIPSTREAM_REPO must be an HTTPS URL without whitespace"
+[[ ${REF} =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] || \
+    die "SLIPSTREAM_REF must be a published release tag or commit without shell metacharacters"
+if [[ ${REF} == "main" || ${REF} == "master" ]]; then
+    printf 'warning: SLIPSTREAM_REF=%s is mutable and suitable only for development\n' "${REF}" >&2
+fi
 
 apt-get update
-apt-get install -y python3 python3-venv python3-pip git
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates git python3 python3-venv
 
-id -u slipstream &>/dev/null || useradd -r -m -s /bin/bash slipstream
-
-sudo -u slipstream bash <<EOF
-set -euo pipefail
-cd ~
-if [[ ! -d venv ]]; then
-    python3 -m venv venv
+if ! id -u slipstream-helper >/dev/null 2>&1; then
+    useradd --system --home-dir /var/lib/slipstream-helper \
+        --create-home --shell /usr/sbin/nologin slipstream-helper
 fi
-. venv/bin/activate
-pip install --upgrade pip
-pip install "slipstream @ git+${REPO}"
-EOF
 
-install -o root -g root -m 600 /dev/stdin /etc/slipstream-helper.env <<EOF
+install -d -o root -g root -m 0755 "${INSTALL_ROOT}"
+if [[ -d ${SOURCE_DIR}/.git ]]; then
+    [[ "$(git -C "${SOURCE_DIR}" remote get-url origin)" == "${REPO}" ]] || \
+        die "${SOURCE_DIR} exists with a different git origin"
+else
+    [[ ! -e ${SOURCE_DIR} ]] || die "${SOURCE_DIR} exists but is not a git checkout"
+    git clone --no-checkout --filter=blob:none "${REPO}" "${SOURCE_DIR}"
+fi
+
+# Fetch exactly the requested release/commit and install from that detached tree.
+# A commit SHA is immutable; a signed release tag is the friendlier operator choice.
+git -C "${SOURCE_DIR}" fetch --force --depth=1 origin "${REF}"
+git -C "${SOURCE_DIR}" checkout --detach --force FETCH_HEAD
+git -C "${SOURCE_DIR}" clean -ffdqx
+
+if [[ ! -x ${VENV_DIR}/bin/python ]]; then
+    python3 -m venv "${VENV_DIR}"
+fi
+"${VENV_DIR}/bin/python" -m pip install --disable-pip-version-check \
+    --upgrade "${SOURCE_DIR}[relay]"
+
+if [[ -z ${RELAY_KEY} ]]; then
+    RELAY_KEY="$(python3 -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode("ascii"))')"
+fi
+python3 -c 'import base64, sys
+try:
+    value = base64.b64decode(sys.stdin.read().strip(), validate=True)
+except Exception:
+    raise SystemExit(1)
+raise SystemExit(0 if len(value) == 32 else 1)' <<<"${RELAY_KEY}" || \
+    die "SLIPSTREAM_RELAY_X25519_PRIVATE_KEY must be base64 for exactly 32 bytes"
+
+install -d -o root -g root -m 0755 /etc/slipstream
+install -o root -g root -m 0600 /dev/stdin /etc/slipstream/helper.env <<EOF
 SLIPSTREAM_SECRET=${SECRET}
+SLIPSTREAM_RELAY_X25519_PRIVATE_KEY=${RELAY_KEY}
+SLIPSTREAM_CACHE_DIR=/var/cache/slipstream-helper
+SLIPSTREAM_ALLOW_PRIVATE_TARGETS=0
+HOST=127.0.0.1
 PORT=${PORT}
 EOF
 
-cat >/etc/systemd/system/slipstream-helper.service <<EOF
+install -o root -g root -m 0644 /dev/stdin \
+    /etc/systemd/system/slipstream-helper.service <<EOF
 [Unit]
-Description=Slipstream Helper
+Description=Slipstream helper
+Documentation=https://github.com/tdickers22-lgtm/slipstream
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=slipstream
-EnvironmentFile=/etc/slipstream-helper.env
-ExecStart=/home/slipstream/venv/bin/slipstream-helper
+Type=simple
+User=slipstream-helper
+Group=slipstream-helper
+EnvironmentFile=/etc/slipstream/helper.env
+ExecStart=${VENV_DIR}/bin/slipstream-helper
 Restart=on-failure
-RestartSec=3
+RestartSec=3s
+TimeoutStopSec=30s
+UMask=0077
+CacheDirectory=slipstream-helper
+CacheDirectoryMode=0700
+StateDirectory=slipstream-helper
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/slipstream-helper
+
+# Service sandbox: outbound HTTP(S), DNS, and its private cache/state are all it needs.
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+LimitNOFILE=8192
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
 systemctl daemon-reload
-systemctl enable --now slipstream-helper
+systemctl enable slipstream-helper
+systemctl restart slipstream-helper
 
-echo
-echo "slipstream helper installed and running on port ${PORT}"
-echo "health check: curl http://localhost:${PORT}/health"
+printf '\nSlipstream helper installed from %s at %s.\n' "${REF}" \
+    "$(git -C "${SOURCE_DIR}" rev-parse --short=12 HEAD)"
+printf 'It is listening only on http://127.0.0.1:%s. Put that address behind an authenticated HTTPS reverse proxy.\n' "${PORT}"
+printf 'Local health check: curl --fail http://127.0.0.1:%s/health\n' "${PORT}"

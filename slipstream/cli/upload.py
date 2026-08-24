@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 
+from .. import __version__
 from ..constants import (
     DEFAULT_CHUNK_ATTEMPTS,
     DEFAULT_COORDINATOR,
@@ -16,7 +17,7 @@ from ..constants import (
 )
 from ..engine.upload import upload_file
 from ..manifests.upload import upload_manifest_path_for
-from ..peers import PeerRegistry
+from ..peers import PeerRegistry, normalize_peer_url
 from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size
 
@@ -29,6 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
             "supports Content-Range PUT."
         ),
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("file", help="local file to upload")
     p.add_argument("url", help="absolute HTTP(S) upload target")
     p.add_argument(
@@ -78,12 +80,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
         help=f"max attempts for an upload chunk before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
-    p.add_argument(
+    planner = p.add_mutually_exclusive_group()
+    planner.add_argument(
         "--planner",
         action="store_true",
         help="force planner on (overrides SLIPSTREAM_PLANNER=0)",
     )
-    p.add_argument(
+    planner.add_argument(
         "--no-planner",
         action="store_true",
         help="use the legacy v1 lane picker (env: SLIPSTREAM_PLANNER=0)",
@@ -107,7 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def upload_cli_main(argv: list[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.max_helpers < 0:
         print("error: --max-helpers must be >= 0", file=sys.stderr)
         sys.exit(2)
@@ -120,7 +124,10 @@ def upload_cli_main(argv: list[str] | None = None) -> None:
 
     registry = PeerRegistry.from_defaults()
     for peer_url in args.peer or []:
-        registry.add_url(peer_url.strip())
+        try:
+            registry.add_url(normalize_peer_url(peer_url))
+        except ValueError as exc:
+            parser.error(str(exc))
 
     if args.no_planner:
         use_planner = False

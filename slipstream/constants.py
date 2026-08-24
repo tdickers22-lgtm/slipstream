@@ -22,7 +22,10 @@ SMALL_FILE_THRESHOLD = 16 * MIB
 DIRECT_BYPASS_FACTOR = 1.15
 SLOW_HELPER_KEEP_FACTOR = 0.35
 
-MANIFEST_VERSION = 1
+# Version 2 adds server-authoritative upload sessions and stricter structural
+# validation.  Old partial-transfer state must be discarded instead of being
+# interpreted under the new integrity rules.
+MANIFEST_VERSION = 2
 
 FETCH_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
 
@@ -37,8 +40,22 @@ def relay_crypto_enabled_from_env() -> bool:
     helper advertises a relay public key in ``GET /health`` and ``cryptography``
     is installed on the client.
     """
-    v = os.environ.get("SLIPSTREAM_RELAY_CRYPTO", "").strip().lower()
-    return v in {"1", "true", "yes", "on"}
+    return relay_crypto_policy_from_env() != "off"
+
+
+def relay_crypto_policy_from_env() -> str:
+    """Return ``off``, ``preferred``, or fail-closed ``required`` policy.
+
+    Historical truthy values now mean ``required`` so an operator asking for
+    encryption can never silently receive plaintext.  ``preferred`` must be
+    selected explicitly when best-effort compatibility is desired.
+    """
+    value = os.environ.get("SLIPSTREAM_RELAY_CRYPTO", "").strip().lower()
+    if value == "preferred":
+        return "preferred"
+    if value in {"1", "true", "yes", "on", "required"}:
+        return "required"
+    return "off"
 
 
 def planner_enabled_from_env() -> bool:

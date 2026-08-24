@@ -10,6 +10,7 @@ from .relay import (
     health_relay_crypto_payload,
     hkdf_aes_key,
     load_helper_x25519_private,
+    relay_request_aad,
     x25519_derive_shared,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "health_relay_crypto_payload",
     "hkdf_aes_key",
     "load_helper_x25519_private",
+    "relay_request_aad",
     "x25519_derive_shared",
 ]

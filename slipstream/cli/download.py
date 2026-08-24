@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .. import __version__
 from ..constants import (
     DEFAULT_CHUNK_ATTEMPTS,
     DEFAULT_COORDINATOR,
@@ -17,7 +18,7 @@ from ..constants import (
 )
 from ..engine.download import download
 from ..manifests.download import part_path_for
-from ..peers import PeerRegistry
+from ..peers import PeerRegistry, normalize_peer_url
 from ..product import DEFAULT_PRODUCT_MODEL, PRODUCT_MODELS, resolve_download_options
 from ..telemetry import JSONLEmitter, set_emitter
 from ..utils import parse_size, safe_filename
@@ -31,8 +32,20 @@ from .upload import upload_cli_main
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="slipstream",
-        description="Download a file through adaptive direct/helper ranged fetch lanes.",
+        description="Move files through adaptive, resumable direct and relay lanes.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""commands:
+  download URL       download a file (the command name is optional)
+  upload FILE URL    upload a file
+  jobs ...           inspect or control daemon jobs
+  peers ...          manage trusted relay peers
+  receipts ...       verify transfer receipts
+  shell ...          install desktop integrations
+
+Run 'slipstream COMMAND --help' for command-specific options.
+""",
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("url", help="source URL to download")
     p.add_argument("-o", "--output", help="output path (default: filename from URL)")
     p.add_argument(
@@ -79,12 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--chunk-attempts", type=int, default=DEFAULT_CHUNK_ATTEMPTS,
         help=f"max attempts for a chunk across helpers before failing (default: {DEFAULT_CHUNK_ATTEMPTS})",
     )
-    p.add_argument(
+    planner = p.add_mutually_exclusive_group()
+    planner.add_argument(
         "--planner",
         action="store_true",
         help="force planner on (overrides SLIPSTREAM_PLANNER=0)",
     )
-    p.add_argument(
+    planner.add_argument(
         "--no-planner",
         action="store_true",
         help="use the legacy v1 lane picker (env: SLIPSTREAM_PLANNER=0)",
@@ -99,6 +113,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=os.environ.get("SLIPSTREAM_RECEIPTS", "").lower() in {"1", "true", "yes"},
         help="write a final transfer receipt next to the artifact (env: SLIPSTREAM_RECEIPTS)",
+    )
+    p.add_argument(
+        "--sha256",
+        type=_sha256,
+        default=None,
+        help="required whole-file SHA-256; output is discarded on mismatch",
     )
     p.add_argument(
         "--peer", action="append", default=[],
@@ -124,7 +144,9 @@ def main() -> None:
         shell_cli_main(sys.argv[2:])
         return
 
-    args = build_parser().parse_args()
+    argv = sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == "download" else None
+    parser = build_parser()
+    args = parser.parse_args(argv)
     _validate(args)
 
     if args.telemetry_file:
@@ -132,7 +154,10 @@ def main() -> None:
 
     registry = PeerRegistry.from_defaults()
     for peer_url in args.peer or []:
-        registry.add_url(peer_url.strip())
+        try:
+            registry.add_url(normalize_peer_url(peer_url))
+        except ValueError as exc:
+            parser.error(str(exc))
 
     output = Path(args.output) if args.output else Path(safe_filename(args.url))
     use_planner = False
@@ -155,9 +180,11 @@ def main() -> None:
                 args.url, output, args.coordinator, args.secret, args.force, options.mode,
                 not args.no_resume, options.max_helpers, args.chunk_size, args.probe_bytes,
                 args.no_helper_probe, options.force_probe, args.chunk_attempts,
+                allow_fast_direct_skip=options.allow_fast_direct_skip,
                 use_planner=options.planner,
                 peer_registry=registry if registry else None,
                 write_receipt=args.receipt,
+                expected_sha256=args.sha256,
             )
         )
     except KeyboardInterrupt:
@@ -181,3 +208,15 @@ def _validate(args: argparse.Namespace) -> None:
     if not parsed.hostname:
         print("error: URL has no host", file=sys.stderr)
         sys.exit(2)
+    try:
+        parsed.port
+    except ValueError:
+        print("error: URL has an invalid port", file=sys.stderr)
+        sys.exit(2)
+
+
+def _sha256(value: str) -> str:
+    digest = value.strip().lower()
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise argparse.ArgumentTypeError("SHA-256 must be exactly 64 hexadecimal characters")
+    return digest

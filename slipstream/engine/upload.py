@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 from tqdm import tqdm
@@ -15,8 +16,14 @@ from tqdm import tqdm
 from ..billing import record_billing_event
 from ..chunking import build_chunks, choose_chunk_size
 from ..constants import FETCH_TIMEOUT, STREAM_CHUNK_SIZE
-from ..errors import UploadError
-from ..manifests.upload import mark_upload_chunk_done, prepare_upload_resume_state
+from ..errors import DownloadError, UploadError
+from ..manifests.upload import (
+    mark_upload_chunk_done,
+    prepare_upload_resume_state,
+    reconcile_upload_resume_state,
+    upload_manifest_path_for,
+)
+from ..leases import TransferLease, TransferLeaseError
 from ..manifests.receipts import write_upload_receipt
 from ..models import HelperProbe, Lane, RangeChunk
 from ..planner import PlanningResult, TransferIntent
@@ -29,10 +36,20 @@ from ..probes.upload import (
     probe_upload_target,
     select_upload_helpers,
 )
+from ..relay_policy import filter_helper_urls_for_policy, require_https_helpers
 from ..scoring import choose_upload_lanes
 from ..telemetry import Event, EventKind, get_emitter
-from ..utils import encode_header_values, hash_file_range, parse_headers
+from ..utils import (
+    encode_header_values,
+    hash_file,
+    hash_file_range,
+    parse_headers,
+    redact_url,
+    url_origin,
+)
 from .planner_glue import (
+    LaneRetiredError,
+    await_lane_operation,
     build_device_context,
     default_priors,
     emit_plan_selected,
@@ -61,6 +78,69 @@ async def iter_file_range(path: Path, start: int, end: int, progress: tqdm):
         raise UploadError(f"could not read upload range {start}-{end}")
 
 
+def _upload_session_url(target_url: str) -> str:
+    parsed = httpx.URL(target_url)
+    return str(
+        parsed.copy_with(
+            path="/_slipstream/upload-session",
+            query=None,
+            fragment=None,
+        )
+    )
+
+
+async def open_upload_session(
+    client: httpx.AsyncClient,
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    size: int,
+    file_sha256: str,
+) -> dict:
+    """Create or inspect receiver-owned resumable upload state."""
+    target_path = unquote(urlparse(target_url).path).lstrip("/")
+    if not target_path:
+        raise UploadError("chunked upload target must include a file path")
+    try:
+        response = await client.post(
+            _upload_session_url(target_url),
+            headers=headers,
+            json={"path": target_path, "size": size, "sha256": file_sha256},
+            timeout=FETCH_TIMEOUT,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise UploadError(f"receiver upload-session negotiation failed: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise UploadError("receiver returned an invalid upload-session response")
+
+    status = data.get("status")
+    upload_id = data.get("upload_id")
+    if status not in {"partial", "complete"} or not isinstance(upload_id, str) or not upload_id:
+        raise UploadError("receiver returned an invalid upload-session response")
+    if data.get("size") != size or data.get("sha256") != file_sha256:
+        raise UploadError("receiver upload session does not match the local file")
+
+    raw_ranges = data.get("ranges", [])
+    if not isinstance(raw_ranges, list):
+        raise UploadError("receiver returned invalid upload-session ranges")
+    ranges: list[list[int]] = []
+    for item in raw_ranges:
+        if not isinstance(item, list) or len(item) != 2:
+            raise UploadError("receiver returned invalid upload-session ranges")
+        try:
+            start, end = int(item[0]), int(item[1])
+        except (TypeError, ValueError) as exc:
+            raise UploadError("receiver returned invalid upload-session ranges") from exc
+        if start < 0 or end < start or end >= size:
+            raise UploadError("receiver returned out-of-bounds upload-session ranges")
+        ranges.append([start, end])
+    data["ranges"] = ranges
+    return data
+
+
 async def upload_single_put(
     client: httpx.AsyncClient,
     file_path: Path,
@@ -71,9 +151,22 @@ async def upload_single_put(
     write_receipt: bool = False,
 ) -> int:
     """Fallback: one single streaming PUT for generic upload targets."""
-    size = file_path.stat().st_size
+    try:
+        size = file_path.stat().st_size
+    except OSError as exc:
+        print(f"error: could not inspect upload file: {exc}", file=sys.stderr)
+        return 2
+    transfer_id = new_transfer_id()
+    get_emitter().emit(
+        Event(
+            kind=EventKind.TRANSFER_STARTED,
+            transfer_id=transfer_id,
+            payload={"url": target_url, "size": size, "mode": "direct", "protocol": "single-put"},
+        )
+    )
     put_headers = {**headers, "Content-Type": content_type, "Content-Length": str(size)}
     sent = 0
+    sent_hasher = hashlib.sha256()
     progress: tqdm | None = None
     try:
         with tqdm(total=size, unit="B", unit_scale=True, unit_divisor=1024) as bar:
@@ -81,25 +174,43 @@ async def upload_single_put(
 
             async def body():
                 nonlocal sent
+                remaining = size
                 with open(file_path, "rb") as f:
-                    while True:
-                        data = f.read(STREAM_CHUNK_SIZE)
+                    while remaining > 0:
+                        data = f.read(min(STREAM_CHUNK_SIZE, remaining))
                         if not data:
                             break
+                        remaining -= len(data)
                         sent += len(data)
+                        sent_hasher.update(data)
                         bar.update(len(data))
                         yield data
                         await asyncio.sleep(0)
+                if remaining:
+                    raise UploadError(
+                        f"local file changed during upload: short read by {remaining} bytes"
+                    )
 
             t_wall0 = time.perf_counter()
             r = await client.put(target_url, headers=put_headers, content=body(), timeout=FETCH_TIMEOUT)
             wall_s = time.perf_counter() - t_wall0
             if r.status_code < 200 or r.status_code >= 300:
                 raise UploadError(f"target returned HTTP {r.status_code}: {r.text[:512]}")
+            if sent != size or hash_file(file_path) != sent_hasher.hexdigest():
+                raise UploadError(
+                    "local file changed during upload; remote contents cannot be trusted"
+                )
     except (httpx.HTTPError, UploadError, OSError) as e:
         if sent and progress is not None:
             progress.update(-sent)
         print(f"\nerror: direct upload failed: {e}", file=sys.stderr)
+        get_emitter().emit(
+            Event(
+                kind=EventKind.TRANSFER_FAILED,
+                transfer_id=transfer_id,
+                payload={"error": str(e)},
+            )
+        )
         return 1
     if write_receipt:
         receipt_path = write_upload_receipt(
@@ -112,7 +223,21 @@ async def upload_single_put(
         print(f"receipt: {receipt_path}")
     print(
         f"completed in {wall_s:.1f}s wall-clock (direct single PUT)\n"
-        f"uploaded: {file_path} -> {target_url} ({size} bytes, direct single PUT)"
+        f"uploaded: {file_path} -> {redact_url(target_url)} "
+        f"({size} bytes, direct single PUT)"
+    )
+    get_emitter().emit(
+        Event(
+            kind=EventKind.TRANSFER_COMPLETED,
+            transfer_id=transfer_id,
+            payload={"size": size, "wall_time_s": round(wall_s, 3), "protocol": "single-put"},
+        )
+    )
+    record_billing_event(
+        direction="upload",
+        bytes_total=size,
+        resource_url=target_url,
+        transfer_id=transfer_id,
     )
     return 0
 
@@ -129,10 +254,17 @@ async def upload_chunk_once(
     content_type: str,
     secret: str,
     progress: tqdm,
+    upload_id: str,
+    file_sha256: str,
 ) -> str:
     """Send a single chunk through ``lane``. Returns the chunk SHA-256."""
     expected = chunk.size
-    sha256 = hash_file_range(file_path, chunk.start, chunk.end)
+    try:
+        sha256 = hash_file_range(file_path, chunk.start, chunk.end)
+    except (DownloadError, OSError) as exc:
+        raise UploadError(
+            f"could not read upload range {chunk.start}-{chunk.end}: {exc}"
+        ) from exc
     sent = 0
 
     async def body():
@@ -154,7 +286,7 @@ async def upload_chunk_once(
 
     request_url, params, headers = _upload_request(
         lane, target_url, file_size, chunk, sha256, target_headers,
-        target_header_values, content_type, secret,
+        target_header_values, content_type, secret, upload_id, file_sha256,
     )
 
     try:
@@ -163,14 +295,17 @@ async def upload_chunk_once(
         )
         if r.status_code < 200 or r.status_code >= 300:
             raise UploadError(f"{lane.label} upload returned HTTP {r.status_code}: {r.text[:512]}")
-        if lane.kind == "helper":
-            try:
-                data = r.json()
-                if data.get("sha256") and data["sha256"] != sha256:
-                    raise UploadError(f"{lane.label} relayed chunk with mismatched SHA-256")
-            except ValueError:
-                pass
-    except (httpx.HTTPError, UploadError, OSError):
+        try:
+            data = r.json()
+        except ValueError as exc:
+            raise UploadError(f"{lane.label} returned no verifiable upload receipt") from exc
+        if not isinstance(data, dict):
+            raise UploadError(f"{lane.label} returned an invalid upload receipt")
+        if data.get("sha256") != sha256:
+            raise UploadError(f"{lane.label} returned a mismatched chunk SHA-256")
+        if lane.kind == "direct" and data.get("status") not in {"partial", "complete"}:
+            raise UploadError(f"{lane.label} returned an invalid upload status")
+    except (httpx.HTTPError, UploadError, OSError, asyncio.CancelledError):
         if sent:
             progress.update(-sent)
         raise
@@ -191,6 +326,8 @@ def _upload_request(
     target_header_values: list[str],
     content_type: str,
     secret: str,
+    upload_id: str,
+    file_sha256: str,
 ) -> tuple[str, list[tuple[str, str]], dict[str, str]]:
     if lane.kind in ("helper", "peer"):
         if not lane.helper_url:
@@ -202,6 +339,8 @@ def _upload_request(
             ("size", str(file_size)),
             ("sha256", sha256),
             ("content_type", content_type),
+            ("upload_id", upload_id),
+            ("file_sha256", file_sha256),
         ]
         lane_secret = lane.auth_secret if lane.auth_secret is not None else secret
         headers = {"Authorization": f"Bearer {lane_secret}"} if lane_secret else {}
@@ -215,6 +354,8 @@ def _upload_request(
         "Content-Length": str(chunk.size),
         "Content-Range": f"bytes {chunk.start}-{chunk.end}/{file_size}",
         "X-Slipstream-Chunk-SHA256": sha256,
+        "X-Slipstream-Upload-ID": upload_id,
+        "X-Slipstream-File-SHA256": file_sha256,
     }
     return target_url, [], headers
 
@@ -238,6 +379,8 @@ async def _upload_worker(
     manifest: dict,
     manifest_path: Path,
     manifest_lock: asyncio.Lock,
+    upload_id: str,
+    file_sha256: str,
 ) -> None:
     consecutive_failures = 0
     while not stop_event.is_set():
@@ -256,9 +399,23 @@ async def _upload_worker(
         try:
             chunk.attempts += 1
             t0 = time.perf_counter()
-            sha256 = await upload_chunk_once(
-                client, lane, file_path, target_url, file_size, chunk,
-                target_headers, target_header_values, content_type, secret, progress,
+            sha256 = await await_lane_operation(
+                lambda: upload_chunk_once(
+                    client,
+                    lane,
+                    file_path,
+                    target_url,
+                    file_size,
+                    chunk,
+                    target_headers,
+                    target_header_values,
+                    content_type,
+                    secret,
+                    progress,
+                    upload_id,
+                    file_sha256,
+                ),
+                lane,
             )
             elapsed = time.perf_counter() - t0
             lane.chunks_done += 1
@@ -268,6 +425,13 @@ async def _upload_worker(
                 manifest, manifest_path, manifest_lock, chunk, sha256, lane
             )
             consecutive_failures = 0
+        except LaneRetiredError:
+            chunk.attempts = max(0, chunk.attempts - 1)
+            await queue.put(chunk)
+            warnings.append(
+                f"{lane.label} retired; reassigned in-flight upload chunk {chunk.index}"
+            )
+            return
         except (httpx.HTTPError, UploadError, OSError) as e:
             lane.errors += 1
             consecutive_failures += 1
@@ -303,6 +467,8 @@ async def run_upload_queue(
     max_chunk_attempts: int,
     manifest: dict,
     manifest_path: Path,
+    upload_id: str,
+    file_sha256: str,
     *,
     transfer_id: str | None = None,
     planning_result: PlanningResult | None = None,
@@ -335,7 +501,7 @@ async def run_upload_queue(
                 client, lane, file_path, target_url, file_size, target_headers,
                 target_header_values, content_type, secret, progress, queue,
                 stop_event, warnings, fatal_errors, max_chunk_attempts, manifest,
-                manifest_path, manifest_lock,
+                manifest_path, manifest_lock, upload_id, file_sha256,
             )
         )
         for lane in lanes
@@ -405,6 +571,18 @@ async def upload_file(
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         print("error: upload target must be an absolute http(s) URL", file=sys.stderr)
         return 2
+    try:
+        parsed.port
+    except ValueError:
+        print("error: upload target has an invalid port", file=sys.stderr)
+        return 2
+    if (
+        not content_type
+        or len(content_type) > 255
+        or any(char in content_type for char in "\r\n\x00")
+    ):
+        print("error: content type is invalid", file=sys.stderr)
+        return 2
 
     try:
         target_headers = parse_headers(target_header_values)
@@ -412,7 +590,11 @@ async def upload_file(
         print(f"error: {e}", file=sys.stderr)
         return 2
 
-    file_size = file_path.stat().st_size
+    try:
+        file_size = file_path.stat().st_size
+    except OSError as exc:
+        print(f"error: could not inspect upload file: {exc}", file=sys.stderr)
+        return 2
     limits = httpx.Limits(max_connections=200, max_keepalive_connections=100)
 
     async def _with_client(client: httpx.AsyncClient) -> int:
@@ -538,17 +720,85 @@ async def upload_file(
         if use_planner and planning_result is not None:
             emit_plan_selected(transfer_id, planning_result)
 
+        try:
+            file_sha256 = hash_file(file_path)
+            hashed_size = file_path.stat().st_size
+        except OSError as exc:
+            print(f"error: could not read upload file: {exc}", file=sys.stderr)
+            return 2
+        if hashed_size != file_size:
+            print(
+                "error: local file size changed while preparing the upload; retry it",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            session = await open_upload_session(
+                client,
+                target_url,
+                target_headers,
+                size=file_size,
+                file_sha256=file_sha256,
+            )
+        except UploadError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
         fastest_probe = max((lane.probe_mbps for lane in lanes), default=0.0)
         actual_chunk_size = choose_chunk_size(file_size, len(lanes), chunk_size, fastest_probe)
         chunks = build_chunks(file_size, actual_chunk_size)
-        manifest_path, manifest, pending_chunks, completed_bytes, resumed = prepare_upload_resume_state(
-            file_path, target_url, actual_chunk_size, chunks, force, resume,
-        )
+        try:
+            manifest_path, manifest, pending_chunks, completed_bytes, resumed = (
+                prepare_upload_resume_state(
+                    file_path, target_url, actual_chunk_size, chunks, force, resume,
+                )
+            )
+            pending_chunks, completed_bytes = reconcile_upload_resume_state(
+                manifest,
+                manifest_path,
+                upload_id=session["upload_id"],
+                file_sha256=file_sha256,
+                received_ranges=session["ranges"],
+            )
+        except (OSError, UploadError) as exc:
+            print(f"error: could not prepare resumable upload state: {exc}", file=sys.stderr)
+            return 2
         if not pending_chunks:
+            try:
+                confirmed = await open_upload_session(
+                    client,
+                    target_url,
+                    target_headers,
+                    size=file_size,
+                    file_sha256=file_sha256,
+                )
+            except UploadError as exc:
+                print(f"error: final upload verification failed: {exc}", file=sys.stderr)
+                print(f"upload manifest kept for resume: {manifest_path}", file=sys.stderr)
+                return 1
+            if confirmed.get("status") != "complete":
+                print(
+                    "error: receiver has not finalized the complete upload",
+                    file=sys.stderr,
+                )
+                print(f"upload manifest kept for resume: {manifest_path}", file=sys.stderr)
+                return 1
+            try:
+                local_sha256 = hash_file(file_path)
+            except OSError as exc:
+                print(f"error: could not re-read uploaded file: {exc}", file=sys.stderr)
+                return 1
+            if local_sha256 != file_sha256:
+                print(
+                    "error: local file changed while verifying the completed upload; "
+                    f"upload manifest kept for resume: {manifest_path}",
+                    file=sys.stderr,
+                )
+                return 1
             manifest_path.unlink(missing_ok=True)
             print(
-                f"upload already complete according to verified manifest: "
-                f"{file_path} -> {target_url}"
+                f"upload already complete according to the receiver: "
+                f"{file_path} -> {redact_url(target_url)}"
             )
             if write_receipt:
                 receipt_path = write_upload_receipt(
@@ -598,6 +848,7 @@ async def upload_file(
                 client, lanes, file_path, target_url, file_size, target_headers,
                 target_header_values, content_type, secret, progress, pending_chunks,
                 max_chunk_attempts, manifest, manifest_path,
+                session["upload_id"], file_sha256,
                 transfer_id=transfer_id,
                 planning_result=planning_result,
             )
@@ -618,6 +869,39 @@ async def upload_file(
             return 1
         if warnings:
             print(f"completed with {len(warnings)} recovered upload lane error(s)")
+
+        try:
+            confirmed = await open_upload_session(
+                client,
+                target_url,
+                target_headers,
+                size=file_size,
+                file_sha256=file_sha256,
+            )
+        except UploadError as exc:
+            print(f"error: final upload verification failed: {exc}", file=sys.stderr)
+            print(f"upload manifest kept for resume: {manifest_path}", file=sys.stderr)
+            return 1
+        if confirmed.get("status") != "complete":
+            print(
+                "error: receiver did not confirm a complete, hash-verified upload",
+                file=sys.stderr,
+            )
+            print(f"upload manifest kept for resume: {manifest_path}", file=sys.stderr)
+            return 1
+
+        try:
+            local_sha256 = hash_file(file_path)
+        except OSError as exc:
+            print(f"error: could not re-read uploaded file: {exc}", file=sys.stderr)
+            return 1
+        if local_sha256 != file_sha256:
+            print(
+                "error: local file changed during upload; receiver finalized the prior "
+                f"version and the manifest remains at {manifest_path}",
+                file=sys.stderr,
+            )
+            return 1
 
         manifest_path.unlink(missing_ok=True)
         for lane in lanes:
@@ -683,7 +967,7 @@ async def upload_file(
                 payload=up_payload,
             )
         )
-        print(f"uploaded: {file_path} -> {target_url} ({file_size} bytes)")
+        print(f"uploaded: {file_path} -> {redact_url(target_url)} ({file_size} bytes)")
         record_billing_event(
             direction="upload",
             bytes_total=file_size,
@@ -692,10 +976,21 @@ async def upload_file(
         )
         return 0
 
-    if http_client is not None:
-        return await _with_client(http_client)
-    async with httpx.AsyncClient(limits=limits, follow_redirects=True, timeout=30.0) as client:
-        return await _with_client(client)
+    lease = TransferLease(upload_manifest_path_for(file_path, target_url))
+    try:
+        lease.acquire()
+    except TransferLeaseError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if http_client is not None:
+            return await _with_client(http_client)
+        async with httpx.AsyncClient(
+            limits=limits, follow_redirects=True, timeout=30.0
+        ) as client:
+            return await _with_client(client)
+    finally:
+        lease.release()
 
 
 async def _gather_upload_helpers(
@@ -714,14 +1009,26 @@ async def _gather_upload_helpers(
         return []
 
     peers = peer_registry.peers() if peer_registry else []
+    if require_https_helpers():
+        rejected = sum(urlparse(peer.url).scheme != "https" for peer in peers)
+        peers = [peer for peer in peers if urlparse(peer.url).scheme == "https"]
+        if rejected:
+            print(
+                f"warning: rejected {rejected} peer(s) by strict HTTPS policy",
+                file=sys.stderr,
+            )
     try:
         r = await client.get(
-            f"{coordinator.rstrip('/')}/helpers", params={"destination": target_url}
+            f"{coordinator.rstrip('/')}/helpers",
+            params={"destination": url_origin(target_url)},
         )
         r.raise_for_status()
         helpers = r.json().get("helpers", [])
         if not isinstance(helpers, list):
             raise ValueError("coordinator response did not include a helper list")
+        helpers = filter_helper_urls_for_policy(
+            helpers, coordinator_url=coordinator
+        )
     except (httpx.HTTPError, ValueError) as e:
         if mode == "helpers" and not peers:
             print(f"error: coordinator query failed: {e}", file=sys.stderr)

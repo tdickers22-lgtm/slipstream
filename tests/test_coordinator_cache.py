@@ -97,6 +97,11 @@ def test_helper_report_endpoint_persists_control_plane_metadata(tmp_path, monkey
             json={"url": "https://h1.example", "region": "iad"},
         )
         assert denied.status_code == 401
+        denied_outcome = client.post(
+            "/helpers/outcomes",
+            json={"url": "https://h1.example", "success": True},
+        )
+        assert denied_outcome.status_code == 401
 
         resp = client.post(
             "/helpers/reports",

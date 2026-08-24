@@ -23,6 +23,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from . import __version__
 from .constants import (
     HELPER_UPSTREAM_HINT_HEADER,
     HELPER_UPSTREAM_HINT_VALUE,
@@ -30,6 +31,16 @@ from .constants import (
 )
 from .peers.discovery import serve_peer_advertisements
 from .peers.mdns import register_peer_service
+from .errors import DownloadError
+from .probes.source import (
+    SOURCE_CONTENT_RANGE_HEADER,
+    SOURCE_CHANGED_HEADER,
+    SOURCE_ETAG_HEADER,
+    SOURCE_LAST_MODIFIED_HEADER,
+    source_condition_headers,
+    validate_content_range,
+    validate_source_validators,
+)
 
 log = logging.getLogger("slipstream.helper")
 
@@ -146,7 +157,13 @@ async def _lifespan(_: FastAPI):
         await _stop_peer_advertisement()
 
 
-app = FastAPI(title="Slipstream Helper", version="0.1.0", lifespan=_lifespan)
+app = FastAPI(
+    title="Slipstream Helper",
+    version=__version__,
+    lifespan=_lifespan,
+    docs_url=None,
+    redoc_url=None,
+)
 
 
 def _advertised_helper_url() -> str:
@@ -182,6 +199,20 @@ def _content_identity(url: str, start: int, end: int, headers: httpx.Headers, sh
         sha256,
     ]
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _source_proof_headers(
+    content_range: str,
+    etag: str | None,
+    last_modified: str | None,
+) -> dict[str, str]:
+    """Describe the origin response that a helper verified before streaming."""
+    headers = {SOURCE_CONTENT_RANGE_HEADER: content_range}
+    if etag:
+        headers[SOURCE_ETAG_HEADER] = etag
+    if last_modified:
+        headers[SOURCE_LAST_MODIFIED_HEADER] = last_modified
+    return headers
 
 
 def _cache_paths(url: str, start: int, end: int) -> tuple[Path, Path]:
@@ -279,6 +310,16 @@ def _cached_entry(
         or not _metadata_is_fresh(meta)
         or data_size != expected
     ):
+        return None
+    try:
+        validate_content_range(
+            {"Content-Range": str(meta.get("content_range") or "")},
+            start,
+            end,
+        )
+    except DownloadError:
+        data_path.unlink(missing_ok=True)
+        meta_path.unlink(missing_ok=True)
         return None
     if etag and meta.get("etag") != etag:
         return None
@@ -533,6 +574,13 @@ async def probe(
             f"source did not honor Range (status {status}); slipstream requires a range-supporting source",
         )
 
+    try:
+        validate_content_range(upstream.headers, 0, bytes - 1)
+    except DownloadError as e:
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(502, f"invalid source range response: {e}") from e
+
     received = 0
     try:
         async for chunk in upstream.aiter_raw(chunk_size=65536):
@@ -688,6 +736,8 @@ async def upload(
     end: int = Query(..., ge=0),
     size: int = Query(..., ge=1),
     sha256: str | None = Query(None),
+    upload_id: str = Query(..., min_length=1, max_length=256),
+    file_sha256: str = Query(..., pattern=r"^[0-9a-f]{64}$"),
     content_type: str = Query("application/octet-stream"),
     target_header: list[str] | None = Query(None),
     x_slipstream_target_headers: Optional[str] = Header(None),
@@ -709,6 +759,8 @@ async def upload(
         "Content-Range": f"bytes {start}-{end}/{size}",
         "Content-Length": str(expected),
         "X-Slipstream-Chunk-SHA256": sha256 or "",
+        "X-Slipstream-Upload-ID": upload_id,
+        "X-Slipstream-File-SHA256": file_sha256,
     }
 
     received = 0
@@ -769,6 +821,7 @@ async def fetch(
     url: str = Query(..., description="absolute source URL"),
     start: int = Query(..., ge=0),
     end: int = Query(..., ge=0),
+    size: int | None = Query(None, ge=1),
     etag: str | None = Query(None),
     last_modified: str | None = Query(None),
     authorization: Optional[str] = Header(None),
@@ -778,6 +831,8 @@ async def fetch(
 
     if end < start:
         raise HTTPException(400, "end must be >= start")
+    if size is not None and end >= size:
+        raise HTTPException(400, "end must be < size")
 
     await _validate_url(url)
     expected = end - start + 1
@@ -785,22 +840,58 @@ async def fetch(
     aes_key: bytes | None = None
     if x_slipstream_client_pub:
         aes_key = _relay_aes_key_from_client_pub(x_slipstream_client_pub.strip())
+    relay_aad_context = b""
+    relay_crypto_version = ""
+    if aes_key:
+        from .crypto.relay import RELAY_CRYPTO_VERSION, relay_request_aad
+
+        relay_crypto_version = RELAY_CRYPTO_VERSION
+        relay_aad_context = relay_request_aad(
+            url,
+            start,
+            end,
+            etag,
+            last_modified,
+        )
 
     cached = _cached_entry(url, start, end, etag=etag, last_modified=last_modified)
     if cached:
-        data_path, _ = cached
+        data_path, meta = cached
+        try:
+            validate_content_range(
+                {"Content-Range": str(meta.get("content_range") or "")},
+                start,
+                end,
+                size,
+            )
+        except DownloadError:
+            # Old or malformed cache metadata cannot prove byte placement.
+            cached = None
+
+    if cached:
+        data_path, meta = cached
+        proof_headers = _source_proof_headers(
+            str(meta["content_range"]),
+            meta.get("etag"),
+            meta.get("last_modified"),
+        )
         if aes_key:
             from .crypto.relay import encrypt_upstream_chunks
 
             async def enc_cached():
-                async for rec in encrypt_upstream_chunks(_iter_file(data_path), aes_key):
+                async for rec in encrypt_upstream_chunks(
+                    _iter_file(data_path),
+                    aes_key,
+                    aad_context=relay_aad_context,
+                ):
                     yield rec
 
             return StreamingResponse(
                 enc_cached(),
                 media_type="application/octet-stream",
                 headers={
-                    "X-Slipstream-Enc": "v1",
+                    **proof_headers,
+                    "X-Slipstream-Enc": relay_crypto_version,
                     "X-Slipstream-Plain-Bytes": str(expected),
                     "X-Slipstream-Cache": "HIT",
                 },
@@ -809,6 +900,7 @@ async def fetch(
             _iter_file(data_path),
             media_type="application/octet-stream",
             headers={
+                **proof_headers,
                 "Content-Length": str(expected),
                 "X-Slipstream-Cache": "HIT",
             },
@@ -820,6 +912,7 @@ async def fetch(
     req_headers = {
         "Range": f"bytes={start}-{end}",
         "Accept-Encoding": "identity",
+        **source_condition_headers(etag, last_modified, range_request=True),
         **_upstream_hint_headers(),
     }
 
@@ -842,10 +935,34 @@ async def fetch(
         await upstream.aclose()
         await client.aclose()
         log.warning("upstream did not honor Range for %s: status %d", url, status)
+        if req_headers.get("If-Range") and status in {200, 412}:
+            raise HTTPException(
+                409,
+                "source representation changed while fulfilling the range request",
+                headers={SOURCE_CHANGED_HEADER: "1"},
+            )
         raise HTTPException(
             502,
             f"source did not honor Range (status {status}); slipstream requires a range-supporting source",
         )
+
+    try:
+        validate_content_range(upstream.headers, start, end, size)
+        validate_source_validators(upstream.headers, etag, last_modified)
+    except DownloadError as e:
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(
+            409,
+            f"source representation changed: {e}",
+            headers={SOURCE_CHANGED_HEADER: "1"},
+        ) from e
+
+    proof_headers = _source_proof_headers(
+        upstream.headers["content-range"],
+        upstream.headers.get("etag"),
+        upstream.headers.get("last-modified"),
+    )
 
     cacheable = _is_cacheable(url, upstream.headers)
     cache_file = None
@@ -924,14 +1041,19 @@ async def fetch(
         from .crypto.relay import encrypt_upstream_chunks
 
         async def enc_body():
-            async for rec in encrypt_upstream_chunks(plaintext_stream(), aes_key):
+            async for rec in encrypt_upstream_chunks(
+                plaintext_stream(),
+                aes_key,
+                aad_context=relay_aad_context,
+            ):
                 yield rec
 
         return StreamingResponse(
             enc_body(),
             media_type="application/octet-stream",
             headers={
-                "X-Slipstream-Enc": "v1",
+                **proof_headers,
+                "X-Slipstream-Enc": relay_crypto_version,
                 "X-Slipstream-Plain-Bytes": str(expected),
                 "X-Slipstream-Cache": "MISS" if cacheable else "BYPASS",
             },
@@ -941,6 +1063,7 @@ async def fetch(
         plaintext_stream(),
         media_type="application/octet-stream",
         headers={
+            **proof_headers,
             "Content-Length": str(expected),
             "X-Slipstream-Cache": "MISS" if cacheable else "BYPASS",
         },

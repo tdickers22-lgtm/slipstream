@@ -8,6 +8,7 @@ import platform
 import uuid
 from dataclasses import replace
 from pathlib import Path
+from typing import Awaitable, Callable, TypeVar
 
 import httpx
 
@@ -25,6 +26,38 @@ from ..planner import (
     selection_score,
 )
 from ..telemetry import Event, EventKind, TelemetryEmitter, get_emitter
+from ..utils import url_origin
+
+_T = TypeVar("_T")
+
+
+class LaneRetiredError(RuntimeError):
+    """An in-flight operation was cancelled because its lane was retired."""
+
+
+async def await_lane_operation(
+    operation: Callable[[], Awaitable[_T]],
+    lane: Lane,
+    *,
+    poll_interval_s: float = 0.1,
+) -> _T:
+    """Run one lane operation, cancelling it promptly after live retirement."""
+    if not lane.active:
+        raise LaneRetiredError(f"lane {lane.label} was retired")
+    task = asyncio.create_task(operation())
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=poll_interval_s)
+            if task in done:
+                return task.result()
+            if not lane.active:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise LaneRetiredError(f"lane {lane.label} was retired in flight")
+    except asyncio.CancelledError:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 def _cap_from_env(name: str) -> float | None:
@@ -355,6 +388,10 @@ async def report_helper_outcomes(
     if not coordinator:
         return
     endpoint = f"{coordinator.rstrip('/')}/helpers/outcomes"
+    coordinator_token = os.environ.get("SLIPSTREAM_COORDINATOR_TOKEN", "").strip()
+    headers = (
+        {"Authorization": f"Bearer {coordinator_token}"} if coordinator_token else {}
+    )
     for lane in lanes:
         if lane.kind != "helper" or not lane.helper_url:
             continue
@@ -362,11 +399,17 @@ async def report_helper_outcomes(
         payload = {
             "url": lane.helper_url,
             "success": lane.bytes_done > 0 and lane.errors == 0,
-            "destination": destination_url,
+            "destination": url_origin(destination_url),
             "mbps": mbps if mbps > 0 else None,
             "error": f"{lane.errors} lane error(s)" if lane.errors else None,
         }
         try:
-            await client.post(endpoint, json=payload, timeout=5.0)
+            response = await client.post(
+                endpoint,
+                json=payload,
+                headers=headers,
+                timeout=5.0,
+            )
+            response.raise_for_status()
         except httpx.HTTPError:
             continue

@@ -12,6 +12,8 @@ import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from ..utils import atomic_write_json
 from urllib.parse import urlparse
 
 DEFAULT_ALPHA = 0.3
@@ -59,10 +61,8 @@ class PriorsStore:
     def save(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
             payload = {k: asdict(v) for k, v in self._data.items()}
-            tmp.write_text(json.dumps(payload, indent=2, sort_keys=True))
-            tmp.replace(self.path)
+            atomic_write_json(self.path, payload)
         except OSError:
             return
 

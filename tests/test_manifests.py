@@ -6,6 +6,8 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
 from slipstream.chunking import build_chunks
 from slipstream.constants import MANIFEST_VERSION
 from slipstream.manifests.download import (
@@ -115,6 +117,7 @@ class TestChunksFromManifest:
         chunks = build_chunks(size=300, chunk_size=100)
         m = make_manifest(source, 100, chunks)
         m["chunks"][0]["status"] = "done"
+        m["chunks"][0]["sha256"] = "a" * 64
         assert len(chunks_from_manifest(m)) == 3
 
     def test_only_pending(self) -> None:
@@ -122,9 +125,29 @@ class TestChunksFromManifest:
         chunks = build_chunks(size=300, chunk_size=100)
         m = make_manifest(source, 100, chunks)
         m["chunks"][0]["status"] = "done"
+        m["chunks"][0]["sha256"] = "a" * 64
         pending = chunks_from_manifest(m, only_pending=True)
         assert len(pending) == 2
         assert pending[0].index == 1
+
+
+class TestManifestStructure:
+    @pytest.mark.parametrize("mutation", ["gap", "overlap", "duplicate", "status", "digest"])
+    def test_rejects_non_partition_or_unverifiable_chunks(self, mutation: str) -> None:
+        source = _source(300)
+        manifest = make_manifest(source, 100, build_chunks(300, 100))
+        if mutation == "gap":
+            manifest["chunks"][1]["start"] = 101
+        elif mutation == "overlap":
+            manifest["chunks"][1]["start"] = 99
+        elif mutation == "duplicate":
+            manifest["chunks"][1]["index"] = 0
+        elif mutation == "status":
+            manifest["chunks"][0]["status"] = "surprise"
+        else:
+            manifest["chunks"][0]["status"] = "done"
+            manifest["chunks"][0]["sha256"] = "not-a-digest"
+        assert not manifest_is_compatible(manifest, source)
 
 
 class TestPrepareResumeState:
@@ -178,6 +201,22 @@ class TestPrepareResumeState:
         )
         assert not reused
 
+    def test_non_object_manifest_is_discarded(self, tmp_path: Path) -> None:
+        source = _source(300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        output = tmp_path / "foo.bin"
+        part_path_for(output).write_bytes(b"x" * 300)
+        manifest_path_for(output).write_text("[]")
+
+        _, _, manifest, pending, completed, reused = prepare_resume_state(
+            output, source, 100, chunks, force=False, resume=True
+        )
+
+        assert not reused
+        assert isinstance(manifest, dict)
+        assert completed == 0
+        assert len(pending) == 3
+
     def test_signed_manifest_rejects_tampering(
         self, tmp_path: Path, monkeypatch
     ) -> None:
@@ -215,12 +254,12 @@ class TestMarkChunkDone:
 
         lane = Lane(kind="direct", label="direct")
         asyncio.run(
-            mark_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "deadbeef", lane)
+            mark_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "d" * 64, lane)
         )
 
         reloaded = json.loads(mf_path.read_text())
         assert reloaded["chunks"][0]["status"] == "done"
-        assert reloaded["chunks"][0]["sha256"] == "deadbeef"
+        assert reloaded["chunks"][0]["sha256"] == "d" * 64
         assert reloaded["chunks"][0]["lane"] == "direct"
 
 
@@ -272,11 +311,32 @@ class TestPrepareUploadResumeState:
         )
         lane = Lane(kind="helper", label="h1", helper_url="https://h1")
         asyncio.run(
-            mark_upload_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "deadbeef", lane)
+            mark_upload_chunk_done(manifest, mf_path, asyncio.Lock(), chunks[0], "d" * 64, lane)
         )
         reloaded = json.loads(mf_path.read_text())
         assert reloaded["chunks"][0]["status"] == "done"
         assert reloaded["chunks"][0]["lane"] == "helper:https://h1"
+
+    def test_non_object_upload_manifest_is_discarded(self, tmp_path: Path) -> None:
+        f = tmp_path / "data.bin"
+        f.write_bytes(b"x" * 300)
+        chunks = build_chunks(size=300, chunk_size=100)
+        path = upload_manifest_path_for(f, "https://a.example/x")
+        path.write_text('"not an object"')
+
+        _, manifest, pending, completed, reused = prepare_upload_resume_state(
+            f,
+            "https://a.example/x",
+            100,
+            chunks,
+            force=False,
+            resume=True,
+        )
+
+        assert not reused
+        assert isinstance(manifest, dict)
+        assert completed == 0
+        assert len(pending) == 3
 
     def test_signed_upload_manifest_rejects_tampering(
         self, tmp_path: Path, monkeypatch
@@ -324,11 +384,18 @@ class TestReceipts:
         assert receipt["operation"] == "download"
         assert receipt["size"] == 5
         assert receipt["sha256"]
+        assert receipt["artifact"] == str(output.resolve())
         assert receipt["planner_expected_seconds"] == 1.5
         assert verify_manifest_signature(receipt)
         result = verify_receipt(path)
         assert result["sha256_ok"]
         assert result["signature_status"] == "valid"
+
+    def test_receipt_verification_rejects_non_object_json(self, tmp_path: Path) -> None:
+        path = tmp_path / "receipt.json"
+        path.write_text("[]")
+        with pytest.raises(ValueError, match="JSON object"):
+            verify_receipt(path)
 
     def test_upload_receipt_path_is_target_specific(
         self, tmp_path: Path, monkeypatch
@@ -348,6 +415,23 @@ class TestReceipts:
         assert receipt["operation"] == "upload"
         assert receipt["target_url"] == "https://target.example/upload"
         assert verify_manifest_signature(receipt)
+
+    def test_receipts_redact_url_credentials_and_query_parameters(
+        self, tmp_path: Path
+    ) -> None:
+        output = tmp_path / "artifact.bin"
+        output.write_bytes(b"payload")
+        path = write_download_receipt(
+            output,
+            "https://user:password@example.test/file.bin?token=secret#fragment",
+            size=7,
+            wall_time_s=1.0,
+            lanes=[],
+        )
+        receipt = json.loads(path.read_text())
+        assert receipt["source_url"] == "https://example.test/file.bin"
+        assert "password" not in path.read_text()
+        assert "secret" not in path.read_text()
 
     def test_receipt_verification_detects_artifact_change(
         self, tmp_path: Path

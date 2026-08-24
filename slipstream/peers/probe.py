@@ -140,7 +140,11 @@ async def _health_or_error(
     client: httpx.AsyncClient, cred: PeerCredential, auth: dict[str, str]
 ) -> str | None:
     try:
-        r = await client.get(f"{cred.url.rstrip('/')}/health", timeout=10.0)
+        r = await client.get(
+            f"{cred.url.rstrip('/')}/auth-check",
+            headers=auth,
+            timeout=10.0,
+        )
         r.raise_for_status()
     except httpx.HTTPError as e:
         return f"health failed: {e}"

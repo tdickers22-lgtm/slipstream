@@ -6,7 +6,11 @@ import asyncio
 
 import httpx
 
-from slipstream.probes.upload import probe_direct_upload_target, probe_upload_helper
+from slipstream.probes.upload import (
+    probe_direct_upload_target,
+    probe_upload_helper,
+    probe_upload_target,
+)
 from slipstream.receiver import app as receiver_app
 
 
@@ -48,6 +52,28 @@ def test_direct_upload_probe_reports_unavailable_target() -> None:
     probe = asyncio.run(go())
     assert not probe.ok
     assert "unavailable" in (probe.error or "")
+
+
+def test_generic_accept_ranges_does_not_claim_upload_support() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, headers={"Accept-Ranges": "bytes"}, request=request)
+
+    async def go() -> bool:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await probe_upload_target(client, "http://target/out.bin", {})
+
+    assert not asyncio.run(go())
+
+
+def test_only_explicit_put_range_advertisement_is_accepted() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(204, headers={"Accept-Put-Ranges": "bytes"}, request=request)
+
+    async def go() -> bool:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await probe_upload_target(client, "http://target/out.bin", {})
+
+    assert asyncio.run(go())
 
 
 def test_upload_helper_probe_uses_helper_to_target_bottleneck() -> None:

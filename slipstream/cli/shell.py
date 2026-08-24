@@ -7,6 +7,9 @@ import os
 import sys
 from pathlib import Path
 
+from ..daemon_auth import normalize_daemon_url
+from ..utils import atomic_write_text
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -28,7 +31,8 @@ def _support_dir() -> Path:
 
 
 def _daemon_url() -> str:
-    return os.environ.get("SLIPSTREAM_DAEMON_URL", "http://127.0.0.1:8765").rstrip("/")
+    raw = os.environ.get("SLIPSTREAM_DAEMON_URL", "http://127.0.0.1:8765")
+    return normalize_daemon_url(raw)
 
 
 def write_install_scripts() -> Path:
@@ -38,26 +42,54 @@ def write_install_scripts() -> Path:
     url = _daemon_url()
     if sys.platform == "win32":
         ps1 = base / "slipstream-url-handler.ps1"
-        ps1.write_text(
+        atomic_write_text(
+            ps1,
             f"""$u = $args[0]
 if (-not $u) {{ $u = Get-Clipboard }}
+$token = $env:SLIPSTREAM_DAEMON_TOKEN
+if (-not $token) {{
+  $tokenPath = $env:SLIPSTREAM_DAEMON_TOKEN_FILE
+  if (-not $tokenPath) {{ $tokenPath = Join-Path $HOME '.slipstream/daemon.token' }}
+  $token = (Get-Content -Raw $tokenPath).Trim()
+}}
 Invoke-RestMethod -Uri '{url}/downloads' -Method Post -ContentType 'application/json' `
+  -Headers @{{ Authorization = "Bearer $token" }} `
   -Body (@{{ url = $u; mode = 'auto'; planner = $true }} | ConvertTo-Json)
 """,
-            encoding="utf-8",
+            mode=0o600,
         )
         return base
     sh = base / "slipstream-url-handler.sh"
-    sh.write_text(
+    atomic_write_text(
+        sh,
         f"""#!/bin/sh
 # Queues a download via the local Slipstream daemon (default {url}).
-URL="${{1:-$(pbpaste 2>/dev/null)}}"
+set -eu
+URL="${{1:-}}"
+if [ -z "$URL" ]; then
+  if command -v pbpaste >/dev/null 2>&1; then
+    URL="$(pbpaste)"
+  elif command -v wl-paste >/dev/null 2>&1; then
+    URL="$(wl-paste --no-newline)"
+  elif command -v xclip >/dev/null 2>&1; then
+    URL="$(xclip -o -selection clipboard)"
+  else
+    echo 'error: pass a URL or install a supported clipboard command' >&2
+    exit 2
+  fi
+fi
+[ -n "$URL" ] || {{ echo 'error: URL is empty' >&2; exit 2; }}
+TOKEN="${{SLIPSTREAM_DAEMON_TOKEN:-}}"
+if [ -z "$TOKEN" ]; then
+  TOKEN="$(cat "${{SLIPSTREAM_DAEMON_TOKEN_FILE:-$HOME/.slipstream/daemon.token}}")"
+fi
+BODY="$(python3 -c 'import json, sys; print(json.dumps({{"url": sys.argv[1], "mode": "auto", "planner": True}}))' "$URL")"
 exec curl -fsS -X POST '{url}/downloads' -H 'Content-Type: application/json' \\
-  -d "{{\\"url\\":\\"$URL\\",\\"mode\\":\\"auto\\",\\"planner\\":true}}"
+  -H "Authorization: Bearer $TOKEN" \\
+  --data-binary "$BODY"
 """,
-        encoding="utf-8",
+        mode=0o755,
     )
-    sh.chmod(0o755)
     return base
 
 

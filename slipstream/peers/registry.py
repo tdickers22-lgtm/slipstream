@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .auth import PeerCredential, load_credentials
+from .auth import PeerCredential, load_credentials, normalize_peer_url
 
 
 def load_peers_from_env(env_var: str = "SLIPSTREAM_PEERS") -> list[PeerCredential]:
@@ -38,9 +38,17 @@ class PeerRegistry:
         return r
 
     def add(self, cred: PeerCredential) -> None:
-        existing = self._by_url.get(cred.url)
+        try:
+            url = normalize_peer_url(cred.url)
+        except ValueError:
+            return
+        existing = self._by_url.get(url)
         if existing is None:
-            self._by_url[cred.url] = cred
+            self._by_url[url] = PeerCredential(
+                url=url,
+                secret=cred.secret,
+                name=cred.name,
+            )
             return
         if cred.secret and not existing.secret:
             existing.secret = cred.secret
